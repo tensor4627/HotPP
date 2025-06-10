@@ -11,7 +11,7 @@
 
 import torch
 from torch import nn
-from typing import Dict, Callable, Literal, Union, Optional, List
+from typing import Dict, Callable, Literal, Union, Optional, List, Tuple
 from .base import RadialLayer, CutoffLayer
 from .utils import ElementTypeLinear, ElementLinear, MLP, ElementMLP
 from .activate import TensorActivateDict
@@ -78,7 +78,7 @@ class ElementTensorLinear(ElementTypeLinear):
     ) -> torch.Tensor:
         idx = self.get_indices(input_features, batch_data)
         output_features = torch.einsum(
-            'bij,bi...->bj...', self.weights[idx], input_features
+            "bij,bi...->bj...", self.weights[idx], input_features
         )
         if self.bias is not None:
             return output_features + expand_to(
@@ -93,7 +93,7 @@ class SelfInteractionLayer(nn.Module):
         input_dim: int,
         max_way: int,
         output_dim: int = 10,
-        bias: bool=True,
+        bias: bool = True,
     ) -> None:
         super().__init__()
         # only the way 0 can have bias
@@ -124,7 +124,7 @@ class NonLinearLayer(nn.Module):
         self,
         max_way: int,
         input_dim: int,
-        activate_fn: str = 'jilu',
+        activate_fn: str = "jilu",
     ) -> None:
         super().__init__()
         self.activate_list = nn.ModuleList(
@@ -164,8 +164,9 @@ class TensorProductLayer(nn.Module):
                     abs(y_way - x_way), min(max_z_way, x_way + y_way) + 1, 2
                 ):
                     self.combinations.append((x_way, y_way, z_way))
-                    self.linear_list.append(TensorLinear(input_dim, output_dim, bias=False))
-
+                    self.linear_list.append(
+                        TensorLinear(input_dim, output_dim, bias=False)
+                    )
 
     def forward(
         self,
@@ -294,13 +295,17 @@ class GraphConvLayer(nn.Module):
 
         self.rbf_mixing_list = nn.ModuleList(rbf_mixing_list)
 
-        if self.conv_mode == 'node_j':
+        if self.conv_mode == "node_j":
             self.U = SelfInteractionLayer(
-                input_dim=input_dim, max_way=max_in_way, output_dim=output_dim,
+                input_dim=input_dim,
+                max_way=max_in_way,
+                output_dim=output_dim,
             )
-        elif self.conv_mode == 'node_edge':
+        elif self.conv_mode == "node_edge":
             self.U = SelfInteractionLayer(
-                input_dim=input_dim * 3, max_way=max_in_way, output_dim=output_dim,
+                input_dim=input_dim * 3,
+                max_way=max_in_way,
+                output_dim=output_dim,
             )
         self.tensor_product = TensorProductLayer(
             input_dim=output_dim,
@@ -318,17 +323,17 @@ class GraphConvLayer(nn.Module):
         edge_info: Dict[int, torch.Tensor],
         batch_data: Dict[str, torch.Tensor],
     ):
-        idx_i = batch_data['idx_i']
-        idx_j = batch_data['idx_j']
+        idx_i = batch_data["idx_i"]
+        idx_j = batch_data["idx_j"]
         _, dij, _ = find_distances(batch_data)
         rbf_ij = self.radial_fn(dij)
         cut_ij = self.cutoff_fn(dij)
         x = torch.jit.annotate(Dict[int, torch.Tensor], {})
         y = torch.jit.annotate(Dict[int, torch.Tensor], {})
         for in_way in range(self.max_in_way + 1):
-            if self.conv_mode == 'node_j':
+            if self.conv_mode == "node_j":
                 x[in_way] = node_info[in_way][idx_j]
-            elif self.conv_mode == 'node_edge':
+            elif self.conv_mode == "node_edge":
                 x[in_way] = torch.cat(
                     [
                         node_info[in_way][idx_i],
@@ -408,7 +413,7 @@ class AllegroGraphConvLayer(nn.Module):
         edge_info: Dict[int, torch.Tensor],
         batch_data: Dict[str, torch.Tensor],
     ):
-        idx_j = batch_data['idx_j']
+        idx_j = batch_data["idx_j"]
         if self.cutoff_fn is None:
             smooth_edge_scalar = edge_info[0]
         else:
@@ -478,139 +483,3 @@ class GraphNorm(nn.Module):
                 output_tensor = output_tensor + self.beta[None, :]
             output_tensors[way] = output_tensor
         return output_tensors
-
-
-# Replaced by graph conv layer
-# class SimpleTensorAggregateLayer(nn.Module):
-#     """
-#     In this type of layer, the rbf mixing only different if r_way different
-#     """
-
-#     def __init__(
-#         self,
-#         radial_fn: RadialLayer,
-#         n_channel: int,
-#         max_in_way: int = 2,
-#         max_out_way: int = 2,
-#         max_r_way: int = 2,
-#         norm_factor: float = 1.0,
-#     ) -> None:
-#         super().__init__()
-#         # get all possible "i, r, o" combinations
-#         self.rbf_mixing_dict = nn.ModuleDict()
-#         self.max_r_way = max_r_way
-#         self.inout_combinations = {r_way: [] for r_way in range(max_r_way + 1)}
-#         for r_way in range(max_r_way + 1):
-#             self.rbf_mixing_dict[str(r_way)] = nn.Linear(
-#                 radial_fn.n_channel, n_channel, bias=True
-#             )
-#             for in_way in range(max_in_way + 1):
-#                 for z_way in range(min(in_way, r_way) + 1):
-#                     out_way = in_way + r_way - 2 * z_way
-#                     if out_way <= max_out_way:
-#                         self.inout_combinations[r_way].append((in_way, out_way))
-#         self.radial_fn = radial_fn
-#         self.register_buffer("norm_factor", torch.tensor(norm_factor).float())
-
-#     def forward(
-#         self,
-#         input_tensors: Dict[int, torch.Tensor],
-#         batch_data: Dict[str, torch.Tensor],
-#     ) -> Dict[int, torch.Tensor]:
-#         # These 3 rows are required by torch script
-#         output_tensors = torch.jit.annotate(Dict[int, torch.Tensor], {})
-#         idx_i = batch_data['idx_i']
-#         idx_j = batch_data['idx_j']
-
-#         n_atoms = batch_data['atomic_number'].shape[0]
-#         _, dij, uij = find_distances(batch_data)
-#         rbf_ij = self.radial_fn(dij)  # [n_edge, n_rbf]
-
-#         for r_way, rbf_mixing in self.rbf_mixing_dict.items():
-#             r_way = int(r_way)
-#             fn = rbf_mixing(rbf_ij)  # [n_edge, n_channel]
-#             # TODO: WHY!!!!!!!!!! CAO!
-#             # fn = fn * input_tensor_dict[0]
-#             moment_tensor = find_moment(batch_data, r_way)  # [n_edge, n_dim, ...]
-#             for in_way, out_way in self.inout_combinations[r_way]:
-#                 input_tensor = input_tensors[in_way][
-#                     idx_j
-#                 ]  # [n_edge, n_channel, n_dim, n_dim, ...]
-#                 output_tensor = _aggregate(
-#                     moment_tensor, fn, input_tensor, in_way, r_way, out_way
-#                 )
-#                 output_tensor = (
-#                     _scatter_add(output_tensor, idx_i, dim_size=n_atoms)
-#                     / self.norm_factor
-#                 )
-
-#                 if out_way not in output_tensors:
-#                     output_tensors[out_way] = output_tensor
-#                 else:
-#                     output_tensors[out_way] += output_tensor
-#         return output_tensors
-
-
-# class TensorAggregateLayer(nn.Module):
-#     def __init__(
-#         self,
-#         radial_fn: RadialLayer,
-#         n_channel: int,
-#         max_in_way: int = 2,
-#         max_out_way: int = 2,
-#         max_r_way: int = 2,
-#         norm_factor: float = 1.0,
-#     ) -> None:
-#         super().__init__()
-#         # get all possible "i, r, o" combinations
-#         self.all_combinations = {}
-#         self.rbf_mixing_dict = nn.ModuleDict()
-#         for in_way in range(max_in_way + 1):
-#             for r_way in range(max_r_way + 1):
-#                 for z_way in range(min(in_way, r_way) + 1):
-#                     out_way = in_way + r_way - 2 * z_way
-#                     if out_way <= max_out_way:
-#                         comb = (in_way, r_way, out_way)
-#                         self.all_combinations[str(comb)] = comb
-#                         self.rbf_mixing_dict[str(comb)] = nn.Linear(
-#                             radial_fn.n_channel, n_channel, bias=True
-#                         )
-
-#         self.radial_fn = radial_fn
-#         self.register_buffer("norm_factor", torch.tensor(norm_factor).float())
-
-#     def forward(
-#         self,
-#         input_tensors: Dict[int, torch.Tensor],
-#         batch_data: Dict[str, torch.Tensor],
-#     ) -> Dict[int, torch.Tensor]:
-#         # These 3 rows are required by torch script
-#         output_tensors = torch.jit.annotate(Dict[int, torch.Tensor], {})
-#         idx_i = batch_data['idx_i']
-#         idx_j = batch_data['idx_j']
-
-#         n_atoms = batch_data['atomic_number'].shape[0]
-#         _, dij, uij = find_distances(batch_data)
-#         rbf_ij = self.radial_fn(dij)  # [n_edge, n_rbf]
-
-#         for comb, rbf_mixing in self.rbf_mixing_dict.items():
-#             in_way, r_way, out_way = self.all_combinations[comb]
-#             fn = rbf_mixing(rbf_ij)  # [n_edge, n_channel]
-#             # TODO: WHY!!!!!!!!!! CAO!
-#             # fn = fn * input_tensor_dict[0]
-#             moment_tensor = find_moment(batch_data, r_way)  # [n_edge, n_dim, ...]
-#             input_tensor = input_tensors[in_way][
-#                 idx_j
-#             ]  # [n_edge, n_channel, n_dim, n_dim, ...]
-#             output_tensor = _aggregate(
-#                 moment_tensor, fn, input_tensor, in_way, r_way, out_way
-#             )
-#             output_tensor = (
-#                 _scatter_add(output_tensor, idx_i, dim_size=n_atoms) / self.norm_factor
-#             )
-#             if out_way not in output_tensors:
-#                 output_tensors[out_way] = output_tensor
-#             else:
-#                 output_tensors[out_way] += output_tensor
-
-#         return output_tensors
