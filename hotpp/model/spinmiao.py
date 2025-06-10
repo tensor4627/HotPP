@@ -1,6 +1,5 @@
 import site
 from typing import Callable, List, Dict, Optional, Literal, Tuple
-from numpy import squeeze
 import torch
 from torch import nn
 
@@ -10,7 +9,6 @@ from ..layer import EmbeddingLayer, RadialLayer, ReadoutLayer
 from ..layer.utils import ElementLinear
 from ..layer.equivalent import (
     NonLinearLayer,
-    GraphConvLayer,
     SelfInteractionLayer,
     TensorProductLayer,
 )
@@ -25,101 +23,6 @@ from ..utils import (
     EnvPara,
 )
 from .miao import MiaoBlock
-
-
-class SOCSpinConvLayer(nn.Module):
-    def __init__(
-        self,
-        radial_fn: RadialLayer,
-        spin_radial_fn: RadialLayer,
-        input_dim: int,
-        output_dim: int,
-        max_in_way: int = 2,
-        max_r_way: int = 2,
-        max_m_way: int = 2,
-        max_out_way: int = 2,
-    ) -> None:
-        super().__init__()
-        self.radial_fn = radial_fn
-        self.spin_radial_fn = spin_radial_fn
-        self.rbf_mixing_list = nn.ModuleList(
-            [
-                ElementLinear(
-                    EnvPara.ELEMENTS, radial_fn.n_channel, output_dim, bias=False
-                )
-                for r_way in range(max_r_way + 1)
-            ]
-        )
-        self.spin_rbf_mixing_list = nn.ModuleList(
-            [
-                ElementLinear(
-                    EnvPara.ELEMENTS, spin_radial_fn.n_channel, output_dim, bias=False
-                )
-                for m_way in range(max_m_way + 1)
-            ]
-        )
-        self.U = SelfInteractionLayer(
-            input_dim=input_dim, max_way=max_in_way, output_dim=output_dim
-        )
-        self.spin_spin_product = TensorProductLayer(
-            input_dim=output_dim,
-            output_dim=output_dim,
-            max_x_way=max_m_way,
-            max_y_way=max_m_way,
-            max_z_way=max_m_way,
-        )
-        self.node_r_product = TensorProductLayer(
-            input_dim=output_dim,
-            output_dim=output_dim,
-            max_x_way=max_in_way,
-            max_y_way=max_r_way,
-            max_z_way=max_out_way,
-        )
-        self.noder_spin_product = TensorProductLayer(
-            input_dim=output_dim,
-            output_dim=output_dim,
-            max_x_way=max_out_way,
-            max_y_way=max_m_way,
-            max_z_way=max_out_way,
-        )
-        self.max_in_way = max_in_way
-
-    def forward(
-        self,
-        node_info: Dict[int, torch.Tensor],
-        edge_info: Dict[int, torch.Tensor],
-        batch_data: Dict[str, torch.Tensor],
-    ):
-        idx_i = batch_data['idx_i']
-        idx_j = batch_data['idx_j']
-        _, dij, _ = find_distances(batch_data)
-        rbf_ij = self.radial_fn(dij)
-        mi, _, _ = find_spin(batch_data)
-        spin_rbf_i = self.spin_radial_fn(mi)
-
-        spin_i = torch.jit.annotate(Dict[int, torch.Tensor], {})
-        spin_j = torch.jit.annotate(Dict[int, torch.Tensor], {})
-        for m_way, spin_rbf_mixing in enumerate(self.spin_rbf_mixing_list):
-            spin_m = find_spin_moment(batch_data, m_way).unsqueeze(1) * expand_to(
-                spin_rbf_mixing(spin_rbf_i, batch_data), n_dim=m_way + 2
-            )
-            spin_i[m_way] = spin_m[idx_i]
-            spin_j[m_way] = spin_m[idx_j]
-        spin = self.spin_spin_product(spin_i, spin_j)
-
-        node = torch.jit.annotate(Dict[int, torch.Tensor], {})
-        for in_way in range(self.max_in_way + 1):
-            node[in_way] = node_info[in_way][idx_j]
-        node = self.U(node)
-
-        r = torch.jit.annotate(Dict[int, torch.Tensor], {})
-        for r_way, rbf_mixing in enumerate(self.rbf_mixing_list):
-            r[r_way] = find_moment(batch_data, r_way).unsqueeze(1) * expand_to(
-                rbf_mixing(rbf_ij, batch_data), n_dim=r_way + 2
-            )
-        noder = self.node_r_product(node, r)
-
-        return self.noder_spin_product(noder, spin)
 
 
 class SpinConvLayer(nn.Module):
@@ -141,7 +44,10 @@ class SpinConvLayer(nn.Module):
         self.rbf_mixing_list = nn.ModuleList(
             [
                 ElementLinear(
-                    EnvPara.ELEMENTS, radial_fn.n_channel, output_dim * self.n_cheb, bias=False
+                    EnvPara.ELEMENTS,
+                    radial_fn.n_channel,
+                    output_dim * self.n_cheb,
+                    bias=False,
                 )
                 for r_way in range(max_r_way + 1)
             ]
@@ -149,7 +55,10 @@ class SpinConvLayer(nn.Module):
         self.spin_rbf_mixing_list = nn.ModuleList(
             [
                 ElementLinear(
-                    EnvPara.ELEMENTS, spin_radial_fn.n_channel, output_dim * self.n_cheb, bias=False
+                    EnvPara.ELEMENTS,
+                    spin_radial_fn.n_channel,
+                    output_dim * self.n_cheb,
+                    bias=False,
                 )
                 for m_way in range(max_r_way + 1)
             ]
@@ -158,7 +67,10 @@ class SpinConvLayer(nn.Module):
             input_dim=input_dim, max_way=max_in_way, output_dim=output_dim
         )
         self.V = SelfInteractionLayer(
-            input_dim=self.n_cheb * output_dim, max_way=max_r_way, output_dim=output_dim, bias=False
+            input_dim=self.n_cheb * output_dim,
+            max_way=max_r_way,
+            output_dim=output_dim,
+            bias=False,
         )
 
         # 如果不考虑自旋轨道耦合，输出的维度应该只有0维，
@@ -167,8 +79,11 @@ class SpinConvLayer(nn.Module):
         # 既然如此可以将spin_spin_product替换成径向函数与sisj函数的直积
 
         self.node_sr_product = TensorProductLayer(
-                input_dim=output_dim, output_dim=output_dim,
-            max_x_way=max_in_way, max_y_way=max_r_way, max_z_way=max_out_way
+            input_dim=output_dim,
+            output_dim=output_dim,
+            max_x_way=max_in_way,
+            max_y_way=max_r_way,
+            max_z_way=max_out_way,
         )
         self.max_in_way = max_in_way
 
@@ -178,8 +93,8 @@ class SpinConvLayer(nn.Module):
         edge_info: Dict[int, torch.Tensor],
         batch_data: Dict[str, torch.Tensor],
     ):
-        idx_i = batch_data['idx_i']
-        idx_j = batch_data['idx_j']
+        idx_i = batch_data["idx_i"]
+        idx_j = batch_data["idx_j"]
         n_edge = len(idx_i)
         _, dij, _ = find_distances(batch_data)
         rbf_ij = self.radial_fn(dij)
@@ -218,39 +133,26 @@ class SpinMiaoBlock(nn.Module):
         input_dim: int,
         output_dim: int,
         norm_factor: float = 1.0,
-        activate_fn: str = 'silu',
-        soc: bool = False,
-        max_m_way: Optional[int] = None,
+        activate_fn: str = "silu",
     ) -> None:
         super().__init__()
-        if soc:
-            self.graph_conv = SOCSpinConvLayer(
-                radial_fn=radial_fn,
-                spin_radial_fn=spin_radial_fn,
-                input_dim=input_dim,
-                output_dim=output_dim,
-                max_in_way=max_in_way,
-                max_out_way=max_out_way,
-                max_r_way=max_r_way,
-                max_m_way=max_m_way,
-            )
-        else:
-            self.graph_conv = SpinConvLayer(
-                radial_fn=radial_fn,
-                spin_radial_fn=spin_radial_fn,
-                input_dim=input_dim,
-                output_dim=output_dim,
-                max_in_way=max_in_way,
-                max_out_way=max_out_way,
-                max_r_way=max_r_way,
-            )
 
+        self.graph_conv = SpinConvLayer(
+            radial_fn=radial_fn,
+            spin_radial_fn=spin_radial_fn,
+            input_dim=input_dim,
+            output_dim=output_dim,
+            max_in_way=max_in_way,
+            max_out_way=max_out_way,
+            max_r_way=max_r_way,
+        )
         self.self_interact = SelfInteractionLayer(
             input_dim=input_dim, max_way=max_out_way, output_dim=output_dim
         )
         self.non_linear = NonLinearLayer(
             activate_fn=activate_fn, max_way=max_out_way, input_dim=output_dim
         )
+
         self.register_buffer("norm_factor", torch.tensor(norm_factor))
 
     def forward(
@@ -259,13 +161,13 @@ class SpinMiaoBlock(nn.Module):
         edge_info: Dict[int, torch.Tensor],
         batch_data: Dict[str, torch.Tensor],
     ) -> Tuple[Dict[int, torch.Tensor], Dict[int, torch.Tensor]]:
-        if len(batch_data['idx_i']) > 0:
+        if len(batch_data["idx_i"]) > 0:
             message = self.graph_conv(
                 node_info=node_info, edge_info=edge_info, batch_data=batch_data
             )
             res_info = torch.jit.annotate(Dict[int, torch.Tensor], {})
             idx_i = batch_data["idx_i"]
-            n_atoms = batch_data['atomic_number'].shape[0]
+            n_atoms = batch_data["atomic_number"].shape[0]
             for way in message.keys():
                 res_info[way] = (
                     _scatter_add(message[way], idx_i, dim_size=n_atoms)
@@ -295,7 +197,6 @@ class SpinMiaoNet(AtomicModule):
         mean: float = 0.0,
         std: float = 1.0,
         norm_factor: float = 1.0,
-        soc: bool = False,
     ):
         super().__init__()
 
@@ -338,7 +239,6 @@ class SpinMiaoNet(AtomicModule):
                     input_dim=hidden_nodes[i + n_layers],
                     output_dim=hidden_nodes[i + n_layers + 1],
                     norm_factor=norm_factor,
-                    soc=soc,
                 )
                 for i in range(n_spin_layers)
             ]
@@ -363,16 +263,17 @@ class SpinMiaoNet(AtomicModule):
 
         mi, _, _ = find_spin(batch_data)
         node_info[0] = node_info[0] + self.spin_init(mi)
+
         for en_equivalent in self.en_equivalent_spin_blocks:
             node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
 
         output_tensors = self.readout_layer(node_info, batch_data)
-        if 'site_energy' in output_tensors:
-            output_tensors['site_energy'] = (
-                output_tensors['site_energy'] * self.std + self.mean
+        if "site_energy" in output_tensors:
+            output_tensors["site_energy"] = (
+                output_tensors["site_energy"] * self.std + self.mean
             )
-        if 'direct_forces' in output_tensors:
-            output_tensors['direct_forces'] = output_tensors['direct_forces'] * self.std
+        if "direct_forces" in output_tensors:
+            output_tensors["direct_forces"] = output_tensors["direct_forces"] * self.std
         return output_tensors
 
     def get_init_info(

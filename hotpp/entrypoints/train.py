@@ -15,6 +15,7 @@ from ..model import (
     MultiAtomicModule,
     TwoBody,
     SpinMiaoNet,
+    SOCSpinMiaoNet,
     GroundEnergy,
 )
 from ..layer.cutoff import *
@@ -26,11 +27,11 @@ from ..data import LitAtomsDataset
 # 别管Warning不Warning，只要能跑不就行
 import warnings
 
-warnings.filterwarnings(action='ignore', message='Checkpoint directory')
-warnings.filterwarnings(action='ignore', message='Mean of empty slice')
-warnings.filterwarnings(action='ignore', message='The dirpath has changed from')
+warnings.filterwarnings(action="ignore", message="Checkpoint directory")
+warnings.filterwarnings(action="ignore", message="Mean of empty slice")
+warnings.filterwarnings(action="ignore", message="The dirpath has changed from")
 warnings.filterwarnings(
-    action='ignore', message='invalid value encountered in double_scalars'
+    action="ignore", message="invalid value encountered in double_scalars"
 )
 
 # torch.set_float32_matmul_precision("high")
@@ -69,7 +70,7 @@ DefaultPara = {
         "maxOutWay": 2,
         "maxNBody": 3,
         "nHidden": 64,
-        "targetWay": {0: 'site_energy'},
+        "targetWay": {0: "site_energy"},
         "CutoffLayer": {
             "type": "poly",
             "p": 5,
@@ -147,18 +148,18 @@ class LogAllLoss(pl.Callback):
         super().__init__()
         self.properties = properties
         self.train_loss = {p: [] for p in properties}
-        self.train_loss['total'] = []
+        self.train_loss["total"] = []
         self.title = False
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
         if trainer.global_rank == 0:
             loss_metrics = trainer.callback_metrics
-            self.train_loss['total'].append(
-                np.sqrt(loss_metrics['train_loss'].detach().cpu().numpy())
+            self.train_loss["total"].append(
+                np.sqrt(loss_metrics["train_loss"].detach().cpu().numpy())
             )
             for prop in self.properties:
                 self.train_loss[prop].append(
-                    np.sqrt(loss_metrics[f'train_{prop}'].detach().cpu().numpy())
+                    np.sqrt(loss_metrics[f"train_{prop}"].detach().cpu().numpy())
                 )
 
     def on_validation_epoch_end(self, trainer, pl_module):
@@ -173,13 +174,13 @@ class LogAllLoss(pl.Callback):
             step = trainer.global_step
             lr = trainer.optimizers[0].param_groups[0]["lr"]
             loss_metrics = trainer.callback_metrics
-            train_loss = np.mean(self.train_loss['total'])
-            val_loss = np.sqrt(loss_metrics['val_loss'].detach().cpu().numpy())
+            train_loss = np.mean(self.train_loss["total"])
+            val_loss = np.sqrt(loss_metrics["val_loss"].detach().cpu().numpy())
             content = f"{epoch:^10}|{step:^10}|{lr:^10.2e}|{train_loss:^10.4f}/{val_loss:^10.4f}"
             for prop in self.properties:
                 train_prop_loss = np.mean(self.train_loss[prop])
                 val_prop_loss = np.sqrt(
-                    loss_metrics[f'val_{prop}'].detach().cpu().numpy()
+                    loss_metrics[f"val_{prop}"].detach().cpu().numpy()
                 )
                 content += f"|{train_prop_loss:^10.4f}/{val_prop_loss:^10.4f}"
             log.info(content)
@@ -245,32 +246,32 @@ def get_stats(data_dict, dataset):
 
 
 def get_cutoff(p_dict):
-    cutoff = p_dict['cutoff']
-    cut_dict = p_dict['Model']['CutoffLayer']
-    if cut_dict['type'] == "cos":
+    cutoff = p_dict["cutoff"]
+    cut_dict = p_dict["Model"]["CutoffLayer"]
+    if cut_dict["type"] == "cos":
         return CosineCutoff(cutoff=cutoff)
-    elif cut_dict['type'] == "cos2":
-        return SmoothCosineCutoff(cutoff=cutoff, cutoff_smooth=cut_dict['smoothCutoff'])
-    elif cut_dict['type'] == "poly":
-        return PolynomialCutoff(cutoff=cutoff, p=cut_dict['p'])
+    elif cut_dict["type"] == "cos2":
+        return SmoothCosineCutoff(cutoff=cutoff, cutoff_smooth=cut_dict["smoothCutoff"])
+    elif cut_dict["type"] == "poly":
+        return PolynomialCutoff(cutoff=cutoff, p=cut_dict["p"])
     else:
         raise Exception(
             "Unsupported cutoff type: {}, please choose from cos, cos2, and poly!".format(
-                cut_dict['type']
+                cut_dict["type"]
             )
         )
 
 
 def get_radial(p_dict, cutoff_fn):
-    cutoff = p_dict['cutoff']
-    radial_dict = p_dict['Model']['RadialLayer']
-    if "bessel" in radial_dict['type']:
+    cutoff = p_dict["cutoff"]
+    radial_dict = p_dict["Model"]["RadialLayer"]
+    if "bessel" in radial_dict["type"]:
         radial_fn = BesselPoly(
-            r_max=cutoff, n_max=radial_dict['nBasis'], cutoff_fn=cutoff_fn
+            r_max=cutoff, n_max=radial_dict["nBasis"], cutoff_fn=cutoff_fn
         )
-    elif "chebyshev" in radial_dict['type']:
+    elif "chebyshev" in radial_dict["type"]:
         if "minDist" in radial_dict:
-            r_min = radial_dict['minDist']
+            r_min = radial_dict["minDist"]
         else:
             r_min = 0.5
             log.warning(
@@ -278,11 +279,11 @@ def get_radial(p_dict, cutoff_fn):
                 "this may cause some problems!"
             )
         radial_fn = ChebyshevPoly(
-            r_max=cutoff, r_min=r_min, n_max=radial_dict['nBasis'], cutoff_fn=cutoff_fn
+            r_max=cutoff, r_min=r_min, n_max=radial_dict["nBasis"], cutoff_fn=cutoff_fn
         )
     else:
-        raise Exception("Unsupported radial type: {}!".format(radial_dict['type']))
-    if "MLP" in radial_dict['type']:
+        raise Exception("Unsupported radial type: {}!".format(radial_dict["type"]))
+    if "MLP" in radial_dict["type"]:
         radial_fn.cutoff_fn = None
         if radial_dict["activateFn"] == "silu":
             activate_fn = nn.SiLU()
@@ -295,7 +296,7 @@ def get_radial(p_dict, cutoff_fn):
                 )
             )
         return MLPPoly(
-            n_hidden=radial_dict['nHidden'],
+            n_hidden=radial_dict["nHidden"],
             radial_fn=radial_fn,
             activate_fn=activate_fn,
             cutoff_fn=cutoff_fn,
@@ -305,8 +306,8 @@ def get_radial(p_dict, cutoff_fn):
 
 
 def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
-    model_dict = p_dict['Model']
-    target = p_dict['Train']['targetProp']
+    model_dict = p_dict["Model"]
+    target = p_dict["Train"]["targetProp"]
     target_way = {}
     if (
         ("energy" in target)
@@ -333,93 +334,115 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
         target_way["peratom_l3_tensor_offdiag"] = 3
     cut_fn = get_cutoff(p_dict)
     emb = AtomicEmbedding(
-        elements, model_dict['nEmbedding']
+        elements, model_dict["nEmbedding"]
     )  # only support atomic embedding now
     radial_fn = get_radial(p_dict, cut_fn)
-    max_r_way = expand_para(model_dict['maxRWay'], model_dict['nLayer'])
-    max_out_way = expand_para(model_dict['maxOutWay'], model_dict['nLayer'])
+    max_r_way = expand_para(model_dict["maxRWay"], model_dict["nLayer"])
+    max_out_way = expand_para(model_dict["maxOutWay"], model_dict["nLayer"])
     max_out_way[-1] = max(target_way.values())
-    output_dim = expand_para(model_dict['nHidden'], model_dict['nLayer'])
-    max_n_body = expand_para(model_dict['maxNBody'], model_dict['nLayer'])
+    output_dim = expand_para(model_dict["nHidden"], model_dict["nLayer"])
+    max_n_body = expand_para(model_dict["maxNBody"], model_dict["nLayer"])
 
-    if model_dict['net'] == 'miao':
+    if model_dict["net"] == "miao":
         model = MiaoNet(
             embedding_layer=emb,
             radial_fn=radial_fn,
-            n_layers=model_dict['nLayer'],
+            n_layers=model_dict["nLayer"],
             max_r_way=max_r_way,
             max_out_way=max_out_way,
             output_dim=output_dim,
-            activate_fn=model_dict['activateFn'],
+            activate_fn=model_dict["activateFn"],
             target_way=target_way,
             mean=mean,
             std=std,
             norm_factor=n_neighbor,
-        ).to(p_dict['device'])
-    elif model_dict['net'] == 'miaomiao':
+        ).to(p_dict["device"])
+    elif model_dict["net"] == "miaomiao":
         model = MiaoMiaoNet(
             embedding_layer=emb,
             radial_fn=radial_fn,
-            n_layers=model_dict['nLayer'],
+            n_layers=model_dict["nLayer"],
             max_r_way=max_r_way,
             max_out_way=max_out_way,
             max_n_body=max_n_body,
             output_dim=output_dim,
-            activate_fn=model_dict['activateFn'],
+            activate_fn=model_dict["activateFn"],
             target_way=target_way,
             mean=mean,
             std=std,
             norm_factor=n_neighbor,
-        ).to(p_dict['device'])
-    elif model_dict['net'] == 'spinmiao':
+        ).to(p_dict["device"])
+    elif model_dict["net"] == "spinmiao":
         max_r_way = expand_para(
-            model_dict['maxRWay'], model_dict['nLayer'] + model_dict['nSpinLayer']
+            model_dict["maxRWay"], model_dict["nLayer"] + model_dict["nSpinLayer"]
         )
         max_out_way = expand_para(
-            model_dict['maxOutWay'], model_dict['nLayer'] + model_dict['nSpinLayer']
+            model_dict["maxOutWay"], model_dict["nLayer"] + model_dict["nSpinLayer"]
         )
         output_dim = expand_para(
-            model_dict['nHidden'], model_dict['nLayer'] + model_dict['nSpinLayer']
+            model_dict["nHidden"], model_dict["nLayer"] + model_dict["nSpinLayer"]
         )
-        max_m_way = expand_para(model_dict['maxMWay'], model_dict['nSpinLayer'])
-        spin_radial_fn = SpinChebyshevPoly(spin_max=p_dict['maxSpin'], n_max=12)
-        model = SpinMiaoNet(
-            embedding_layer=emb,
-            spin_radial_fn=spin_radial_fn,
-            radial_fn=radial_fn,
-            n_layers=model_dict['nLayer'],
-            n_spin_layers=model_dict['nSpinLayer'],
-            max_r_way=max_r_way,
-            max_m_way=max_m_way,
-            soc=model_dict['soc'],
-            max_out_way=max_out_way,
-            output_dim=output_dim,
-            activate_fn=model_dict['activateFn'],
-            target_way=target_way,
-            mean=mean,
-            std=std,
-            norm_factor=n_neighbor,
-        ).to(p_dict['device'])
+        max_m_way = expand_para(model_dict["maxMWay"], model_dict["nSpinLayer"])
+        spin_radial_fn = SpinChebyshevPoly(spin_max=p_dict["maxSpin"], n_max=12)
+        if model_dict["soc"]:
+            model = SOCSpinMiaoNet(
+                embedding_layer=emb,
+                spin_radial_fn=spin_radial_fn,
+                radial_fn=radial_fn,
+                n_layers=model_dict["nLayer"],
+                n_spin_layers=model_dict["nSpinLayer"],
+                max_r_way=max_r_way,
+                max_m_way=max_m_way,
+                max_out_way=max_out_way,
+                output_dim=output_dim,
+                activate_fn=model_dict["activateFn"],
+                target_way=target_way,
+                mean=mean,
+                std=std,
+                norm_factor=n_neighbor,
+            ).to(p_dict["device"])
+        else:
+            model = SpinMiaoNet(
+                embedding_layer=emb,
+                spin_radial_fn=spin_radial_fn,
+                radial_fn=radial_fn,
+                n_layers=model_dict["nLayer"],
+                n_spin_layers=model_dict["nSpinLayer"],
+                max_r_way=max_r_way,
+                max_m_way=max_m_way,
+                max_out_way=max_out_way,
+                output_dim=output_dim,
+                activate_fn=model_dict["activateFn"],
+                target_way=target_way,
+                mean=mean,
+                std=std,
+                norm_factor=n_neighbor,
+            ).to(p_dict["device"])
 
-    assert isinstance(model_dict['Repulsion'], int), "Repulsion should be int!"
-    module_dict = {'main': model}
+    assert isinstance(model_dict["Repulsion"], int), "Repulsion should be int!"
+    module_dict = {"main": model}
     if "site_energy" in target_way:
-        module_dict['ground_energy'] = GroundEnergy(
+        module_dict["ground_energy"] = GroundEnergy(
             atomic_number=elements, ground_energy=ground_energy
         )
-    if model_dict['Repulsion'] > 0:
+    if model_dict["Repulsion"] > 0:
         assert (
             "site_energy" in target_way
         ), "Only support 'repulsion' when learning energy"
-        module_dict['repulsion'] = TwoBody(
-            embedding_layer=emb, cutoff_fn=cut_fn, k_max=model_dict['Repulsion']
+        module_dict["repulsion"] = TwoBody(
+            embedding_layer=emb, cutoff_fn=cut_fn, k_max=model_dict["Repulsion"]
         )
 
     return MultiAtomicModule(module_dict)
 
 
 def main(
-    *args, input_file='input.yaml', output_folder='outDir', load_model=None, load_checkpoint=None, **kwargs
+    *args,
+    input_file="input.yaml",
+    output_folder="outDir",
+    load_model=None,
+    load_checkpoint=None,
+    **kwargs,
 ):
     # Default values
     p_dict = DefaultPara
@@ -461,19 +484,19 @@ def main(
     }
     with open("metadata.yaml", "w") as f:
         yaml.dump(stats, f)
-    if load_model is not None and 'ckpt' not in load_model:
+    if load_model is not None and "ckpt" not in load_model:
         log.info(f"Load model from {load_model}")
         model = torch.load(load_model)
     else:
         ## TODO
         # mean and ground energy?
         model = get_model(p_dict, elements, mean, ground_energy, std, n_neighbor)
-        model.register_buffer('all_elements', torch.tensor(elements, dtype=torch.long))
+        model.register_buffer("all_elements", torch.tensor(elements, dtype=torch.long))
         model.register_buffer(
-            'cutoff', torch.tensor(p_dict["cutoff"], dtype=torch.float64)
+            "cutoff", torch.tensor(p_dict["cutoff"], dtype=torch.float64)
         )
 
-    if load_model is not None and 'ckpt' in load_model:
+    if load_model is not None and "ckpt" in load_model:
         lit_model = LitAtomicModule.load_from_checkpoint(
             load_model, model=model, p_dict=p_dict
         )
@@ -482,25 +505,25 @@ def main(
 
     if load_checkpoint is not None:
         ckpt = torch.load(load_checkpoint)
-        p_dict["Train"]["maxEpoch"] += ckpt['epoch']
-        p_dict["Train"]["maxStep"] += ckpt['global_step']
+        p_dict["Train"]["maxEpoch"] += ckpt["epoch"]
+        p_dict["Train"]["maxStep"] += ckpt["global_step"]
 
     logger = pl.loggers.TensorBoardLogger(save_dir=p_dict["outputDir"])
     callbacks = [
         SaveModelCheckpoint(
             dirpath=p_dict["outputDir"],
-            filename='{epoch}-{step}-{val_loss:.4f}',
+            filename="{epoch}-{step}-{val_loss:.4f}",
             save_top_k=5,
             monitor="val_loss",
         ),
         LearningRateMonitor(),
-        LogAllLoss(p_dict["Train"]['targetProp']),
+        LogAllLoss(p_dict["Train"]["targetProp"]),
     ]
 
     trainer = pl.Trainer(
         logger=logger,
         callbacks=callbacks,
-        default_root_dir='.',
+        default_root_dir=".",
         max_epochs=p_dict["Train"]["maxEpoch"],
         max_steps=p_dict["Train"]["maxStep"],
         enable_progress_bar=False,
@@ -512,9 +535,18 @@ def main(
 
     if load_checkpoint is not None:
         log.info(f"Load checkpoints from {load_checkpoint}")
-        trainer.fit(lit_model, train_dataloaders=dataset.train_dataloader(), val_dataloaders=dataset.val_dataloader(), ckpt_path=load_checkpoint)
+        trainer.fit(
+            lit_model,
+            train_dataloaders=dataset.train_dataloader(),
+            val_dataloaders=dataset.val_dataloader(),
+            ckpt_path=load_checkpoint,
+        )
     else:
-        trainer.fit(lit_model, train_dataloaders=dataset.train_dataloader(), val_dataloaders=dataset.val_dataloader())
+        trainer.fit(
+            lit_model,
+            train_dataloaders=dataset.train_dataloader(),
+            val_dataloaders=dataset.val_dataloader(),
+        )
 
 
 if __name__ == "__main__":
