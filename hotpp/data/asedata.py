@@ -1,6 +1,5 @@
-from git import Union
 from .utils import AtomsDataset, register_dataset
-from typing import List, Optional
+from typing import List, Optional, Union
 from ase import Atoms
 from ase.io import read
 from ase.db import connect
@@ -13,7 +12,7 @@ class ASEData(AtomsDataset):
         self,
         frames: Union[List[Atoms], str, None] = None,
         indices: Optional[List[int]] = None,
-        properties: Optional[List[str]] = ['energy', 'forces'],
+        properties: Optional[List[str]] = ["energy", "forces"],
         spin: bool = False,
         cutoff: float = 4.0,
         *args,
@@ -59,7 +58,7 @@ class ASEDBData(AtomsDataset):
         self,
         datapath: Optional[str] = None,
         indices: Optional[List[int]] = None,
-        properties: Optional[List[str]] = ['energy', 'forces'],
+        properties: Optional[List[str]] = ["energy", "forces"],
         spin: bool = False,
         cutoff: float = 4.0,
         *args,
@@ -81,10 +80,10 @@ class ASEDBData(AtomsDataset):
             idx = int(self.indices[idx])
         row = self.conn.get(idx + 1)
         atoms = Atoms(
-            numbers=row['numbers'],
-            cell=row['cell'],
-            positions=row['positions'],
-            pbc=row['pbc'],
+            numbers=row["numbers"],
+            cell=row["cell"],
+            positions=row["positions"],
+            pbc=row["pbc"],
             info=row.data,
         )
         data = self.atoms_to_data(

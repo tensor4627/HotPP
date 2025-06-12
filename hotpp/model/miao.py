@@ -31,7 +31,7 @@ class UpdateNodeBlock(nn.Module):
         input_dim: int,
         output_dim: int,
         norm_factor: float = 1.0,
-        activate_fn: str = 'silu',
+        activate_fn: str = "silu",
     ) -> None:
         super().__init__()
         self.graph_conv = GraphConvLayer(
@@ -62,7 +62,7 @@ class UpdateNodeBlock(nn.Module):
         )
         res_info = torch.jit.annotate(Dict[int, torch.Tensor], {})
         idx_i = batch_data["idx_i"]
-        n_atoms = batch_data['atomic_number'].shape[0]
+        n_atoms = batch_data["atomic_number"].shape[0]
         for way in message.keys():
             res_info[way] = (
                 _scatter_add(message[way], idx_i, dim_size=n_atoms) / self.norm_factor
@@ -80,10 +80,10 @@ class UpdateEdgeBlock(nn.Module):
         max_out_way: int,
         input_dim: int,
         output_dim: int,
-        activate_fn: str = 'silu',
+        activate_fn: str = "silu",
     ) -> None:
         super().__init__()
-        if EnvPara.EDGE_UPDATE_MODE == 'distance':
+        if EnvPara.EDGE_UPDATE_MODE == "distance":
             self.graph_conv = GraphConvLayer(
                 radial_fn=radial_fn,
                 cutoff_fn=radial_fn.cutoff_fn,
@@ -93,7 +93,7 @@ class UpdateEdgeBlock(nn.Module):
                 max_out_way=max_out_way,
                 max_r_way=max_r_way,
             )
-        elif EnvPara.EDGE_UPDATE_MODE == 'Allegro':
+        elif EnvPara.EDGE_UPDATE_MODE == "Allegro":
             self.graph_conv = AllegroGraphConvLayer(
                 cutoff_fn=radial_fn.cutoff_fn,
                 input_dim=input_dim,
@@ -132,7 +132,7 @@ class MiaoBlock(nn.Module):
         input_dim: int,
         output_dim: int,
         norm_factor: float = 1.0,
-        activate_fn: str = 'silu',
+        activate_fn: str = "silu",
     ) -> None:
         super().__init__()
         self.node_block = UpdateNodeBlock(
@@ -233,18 +233,28 @@ class MiaoNet(AtomicModule):
         for en_equivalent in self.en_equivalent_blocks:
             node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
         output_tensors = self.readout_layer(node_info, batch_data)
-        if 'site_energy' in output_tensors:
-            output_tensors['site_energy'] = (
-                output_tensors['site_energy'] * self.std + self.mean
+        if 0 in node_info:
+            output_tensors["node_info"] = node_info[0]
+        if "site_energy" in output_tensors:
+            output_tensors["site_energy"] = (
+                output_tensors["site_energy"] * self.std + self.mean
             )
-        if 'direct_forces' in output_tensors:
-            output_tensors['direct_forces'] = output_tensors['direct_forces'] * self.std
-        if 'polar_diag' in output_tensors:
-            output_tensors['polar_diag'] = output_tensors['polar_diag'] * self.std + self.mean
-            output_tensors['polar_off_diagonal'] = output_tensors['polar_off_diagonal'] * self.std
-        if 'peratom_tensor_diag' in output_tensors:
-            output_tensors['peratom_tensor_diag'] = output_tensors['peratom_tensor_diag'] * self.std + self.mean
-            output_tensors['peratom_tensor_offdiag'] = output_tensors['peratom_tensor_offdiag'] * self.std
+        if "direct_forces" in output_tensors:
+            output_tensors["direct_forces"] = output_tensors["direct_forces"] * self.std
+        if "polar_diag" in output_tensors:
+            output_tensors["polar_diag"] = (
+                output_tensors["polar_diag"] * self.std + self.mean
+            )
+            output_tensors["polar_off_diagonal"] = (
+                output_tensors["polar_off_diagonal"] * self.std
+            )
+        if "peratom_tensor_diag" in output_tensors:
+            output_tensors["peratom_tensor_diag"] = (
+                output_tensors["peratom_tensor_diag"] * self.std + self.mean
+            )
+            output_tensors["peratom_tensor_offdiag"] = (
+                output_tensors["peratom_tensor_offdiag"] * self.std
+            )
         return output_tensors
 
     def get_init_info(
@@ -270,7 +280,9 @@ class MiaoNet(AtomicModule):
             [
                 MiaoBlock(
                     activate_fn=activate_fn,
-                    radial_fn=self.radial_fn.copy(deepcopy=not EnvPara.SHARE_RADIAL_PARA),
+                    radial_fn=self.radial_fn.copy(
+                        deepcopy=not EnvPara.SHARE_RADIAL_PARA
+                    ),
                     # Use factory method, so the radial_fn in each layer are different
                     max_r_way=max_r_way[i],
                     max_in_way=max_in_way[i],
