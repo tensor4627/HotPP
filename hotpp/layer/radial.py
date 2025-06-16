@@ -152,7 +152,11 @@ class SpinChebyshevPoly(RadialLayer):
         return out
 
     def replicate(self):
-        return self.__class__(spin_max=self.spin_max, n_max=self.n_max)
+        return self.__class__(
+            spin_max=self.spin_max,
+            spin_min=self.spin_min,
+            n_max=self.n_max,
+        )
 
 
 class BehlerG2(RadialLayer):
