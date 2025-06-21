@@ -23,6 +23,11 @@ class AtomicModule(nn.Module):
             batch_data["coordinate"].requires_grad_()
         if "virial" in properties or "stress" in properties:
             required_derivatives.append("scaling")
+            batch_data["scaling"] = torch.eye(
+                batch_data["n_dim"],
+                dtype=batch_data["coordinate"].dtype,
+                device=batch_data["coordinate"].device,
+            ).repeat(batch_data["n_batch"], 1, 1)
             batch_data["scaling"].requires_grad_()
             add_scaling(batch_data)
         if "spin_torques" in properties:

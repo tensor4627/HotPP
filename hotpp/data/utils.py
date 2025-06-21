@@ -29,7 +29,7 @@ def register_dataset(name: str):
 class AtomsDataset(Dataset, abc.ABC):
 
     @staticmethod
-    def atoms_to_data(atoms, cutoff, properties=['energy', 'forces'], spin=False):
+    def atoms_to_data(atoms, cutoff, properties=["energy", "forces"], spin=False):
         dim = len(atoms.get_cell())
         idx_i, idx_j, offset = neighbor_list(
             "ijS", atoms, cutoff, self_interaction=False
@@ -47,49 +47,48 @@ class AtomsDataset(Dataset, abc.ABC):
         }
 
         if spin:
-            if 'spin' not in atoms.info:
+            if "spin" not in atoms.info:
                 try:
-                    atoms.info['spin'] = atoms.get_magnetic_moments()
+                    atoms.info["spin"] = atoms.get_magnetic_moments()
                 except:
-                    atoms.info['spin'] = np.zeros((len(atoms), 3))
-            data['spin'] = torch.tensor(
-                atoms.info['spin'], dtype=EnvPara.FLOAT_PRECISION
+                    atoms.info["spin"] = np.zeros((len(atoms), 3))
+            data["spin"] = torch.tensor(
+                atoms.info["spin"], dtype=EnvPara.FLOAT_PRECISION
             )
 
-        if 'energy' in properties:
-            if 'energy' not in atoms.info:
+        if "energy" in properties:
+            if "energy" not in atoms.info:
                 try:
-                    atoms.info['energy'] = atoms.get_potential_energy()
+                    atoms.info["energy"] = atoms.get_potential_energy()
                 except:
                     pass
 
-        if 'forces' in properties:
-            if 'forces' not in atoms.info:
+        if "forces" in properties:
+            if "forces" not in atoms.info:
                 try:
-                    atoms.info['forces'] = atoms.get_forces()
+                    atoms.info["forces"] = atoms.get_forces()
                 except:
                     pass
 
-        if 'dipole' in properties:
-            if 'dipole' not in atoms.info:
+        if "dipole" in properties:
+            if "dipole" not in atoms.info:
                 try:
-                    atoms.info['dipole'] = atoms.get_dipole_moment()
+                    atoms.info["dipole"] = atoms.get_dipole_moment()
                 except:
                     pass
 
-        if 'virial' in properties or 'stress' in properties:
-            if 'stress' in properties:
-                data["volume"] = torch.tensor([atoms.get_volume()], dtype=EnvPara.FLOAT_PRECISION)
-            data["scaling"] = torch.eye(dim, dtype=EnvPara.FLOAT_PRECISION).view(
-                1, dim, dim
-            )
-            if 'stress' not in atoms.info:
+        if "virial" in properties or "stress" in properties:
+            if "stress" in properties:
+                data["volume"] = torch.tensor(
+                    [atoms.get_volume()], dtype=EnvPara.FLOAT_PRECISION
+                )
+            if "stress" not in atoms.info:
                 try:
-                    atoms.info['stress'] = atoms.get_stress()
+                    atoms.info["stress"] = atoms.get_stress()
                 except:
                     pass
-            if 'stress' in atoms.info:
-                stress = np.array(atoms.info['stress'])
+            if "stress" in atoms.info:
+                stress = np.array(atoms.info["stress"])
                 if stress.shape == (6,):
                     stress = np.array(
                         [
@@ -98,45 +97,48 @@ class AtomsDataset(Dataset, abc.ABC):
                             [stress[4], stress[3], stress[2]],
                         ]
                     )
-                atoms.info['stress'] = stress
-                if 'virial' not in atoms.info and 'virial' in properties:
-                    atoms.info['virial'] = -atoms.get_volume() * stress
-            if 'virial' in atoms.info and 'stress' not in atoms.info and 'stress' in properties:
-                atoms.info['stress'] = -atoms.info['virial'] / atoms.get_volume()
-
+                atoms.info["stress"] = stress
+                if "virial" not in atoms.info and "virial" in properties:
+                    atoms.info["virial"] = -atoms.get_volume() * stress
+            if (
+                "virial" in atoms.info
+                and "stress" not in atoms.info
+                and "stress" in properties
+            ):
+                atoms.info["stress"] = -atoms.info["virial"] / atoms.get_volume()
 
         padding_shape = {
-            'site_energy': (len(atoms)),
-            'energy': (1),
-            'forces': (len(atoms), dim),
-            'virial': (1, dim, dim),
-            'stress': (1, dim, dim),
-            'dipole': (1, dim),
-            'polarizability': (1, dim, dim),
-            'spin_torques': (len(atoms), dim),
-            'direct_forces': (len(atoms), dim),
-            'peratom_tensor': (len(atoms), dim, dim),
-            'l3_tensor': (1, dim, dim, dim),
-            'peratom_l3_tensor': (len(atoms), dim, dim, dim),
+            "site_energy": (len(atoms)),
+            "energy": (1),
+            "forces": (len(atoms), dim),
+            "virial": (1, dim, dim),
+            "stress": (1, dim, dim),
+            "dipole": (1, dim),
+            "polarizability": (1, dim, dim),
+            "spin_torques": (len(atoms), dim),
+            "direct_forces": (len(atoms), dim),
+            "peratom_tensor": (len(atoms), dim, dim),
+            "l3_tensor": (1, dim, dim, dim),
+            "peratom_l3_tensor": (len(atoms), dim, dim, dim),
         }
         for key in properties:
             if key in atoms.info:
-                data[key + '_t'] = torch.tensor(
+                data[key + "_t"] = torch.tensor(
                     atoms.info[key], dtype=EnvPara.FLOAT_PRECISION
                 ).reshape(padding_shape[key])
-                if key + 'weight' in atoms.info:
-                    data[key + '_weight'] = torch.tensor(
-                        atoms.info[key + '_weight'], dtype=EnvPara.FLOAT_PRECISION
+                if key + "weight" in atoms.info:
+                    data[key + "_weight"] = torch.tensor(
+                        atoms.info[key + "_weight"], dtype=EnvPara.FLOAT_PRECISION
                     ).reshape(padding_shape[key])
                 else:
-                    data[key + '_weight'] = torch.ones(
+                    data[key + "_weight"] = torch.ones(
                         padding_shape[key], dtype=EnvPara.FLOAT_PRECISION
                     )
             else:
-                data[key + '_t'] = torch.zeros(
+                data[key + "_t"] = torch.zeros(
                     padding_shape[key], dtype=EnvPara.FLOAT_PRECISION
                 )
-                data[key + '_weight'] = torch.zeros(
+                data[key + "_weight"] = torch.zeros(
                     padding_shape[key], dtype=EnvPara.FLOAT_PRECISION
                 )
         return data
@@ -189,8 +191,8 @@ def atoms_collate_fn(batch):
     coll_batch["batch"] = torch.repeat_interleave(
         torch.arange(len(batch)), repeats=coll_batch["n_atoms"].to(torch.long), dim=0
     )
-    # coll_batch["n_batch"] = len(batch)
-    # coll_batch["n_dim"] = elem["coordinate"].shape[1]
+    coll_batch["n_batch"] = len(batch)
+    coll_batch["n_dim"] = elem["coordinate"].shape[1]
     return coll_batch
 
 

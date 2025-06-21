@@ -415,7 +415,12 @@ class SOCSpinMiaoNet(AtomicModule):
                 for i in range(n_spin_layers)
             ]
         )
-        self.readout_layer = ReadoutLayer(
+        self.readout_layer_ee = ReadoutLayer(
+            n_dim=hidden_nodes[-1],
+            target_way=target_way,
+            activate_fn=activate_fn,
+        )
+        self.readout_layer_oe = ReadoutLayer(
             n_dim=hidden_nodes[-1],
             target_way=target_way,
             activate_fn=activate_fn,
@@ -458,11 +463,22 @@ class SOCSpinMiaoNet(AtomicModule):
             #             )
             # print("!!!!!!!!!!!!!!!!")
 
-        out = torch.jit.annotate(Dict[int, torch.Tensor], {})
+        out_ee = torch.jit.annotate(Dict[int, torch.Tensor], {})
         for l in node_info:
             if "ee" in node_info[l]:
-                out[l] = node_info[l]["ee"]
-        output_tensors = self.readout_layer(out, batch_data)
+                out_ee[l] = node_info[l]["ee"]
+        output_tensors_ee = self.readout_layer_ee(out_ee, batch_data)
+
+        out_oe = torch.jit.annotate(Dict[int, torch.Tensor], {})
+        for l in node_info:
+            if "oe" in node_info[l]:
+                out_oe[l] = node_info[l]["oe"]
+        output_tensors_oe = self.readout_layer_oe(out_oe, batch_data)
+
+        output_tensors = torch.jit.annotate(Dict[str, torch.Tensor], {})
+        for key in output_tensors_ee.keys() & output_tensors_oe.keys():
+            output_tensors[key] = output_tensors_ee[key] + output_tensors_oe[key]
+
         if "site_energy" in output_tensors:
             output_tensors["site_energy"] = (
                 output_tensors["site_energy"] * self.std + self.mean

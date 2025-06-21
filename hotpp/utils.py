@@ -47,78 +47,76 @@ def multi_outer_product(v: torch.Tensor, n: int) -> torch.Tensor:
 def add_scaling(
     batch_data: Dict[str, torch.Tensor],
 ) -> Dict[str, torch.Tensor]:
-    if 'has_add_scaling' not in batch_data:
-        idx_m = batch_data['batch']
-        idx_i = batch_data['idx_i']
-        batch_data['coordinate'] = torch.matmul(
-            batch_data['coordinate'][:, None, :], batch_data['scaling'][idx_m]
+    if "has_add_scaling" not in batch_data:
+        idx_m = batch_data["batch"]
+        idx_i = batch_data["idx_i"]
+        batch_data["coordinate"] = torch.matmul(
+            batch_data["coordinate"][:, None, :], batch_data["scaling"][idx_m]
         ).squeeze(1)
-        if 'offset' in batch_data:
-            batch_data['offset'] = torch.matmul(
-                batch_data['offset'][:, None, :], batch_data['scaling'][idx_m][idx_i]
+        if "offset" in batch_data:
+            batch_data["offset"] = torch.matmul(
+                batch_data["offset"][:, None, :],
+                batch_data["scaling"][idx_m][idx_i],
             ).squeeze(1)
-        batch_data['has_add_scaling'] = torch.tensor(True)
+        batch_data["has_add_scaling"] = torch.tensor(True)
     return batch_data
 
 
 def find_distances(
     batch_data: Dict[str, torch.Tensor],
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    if 'rij' not in batch_data:
+    if "rij" not in batch_data:
         idx_i = batch_data["idx_i"]
-        if 'ghost_neigh' in batch_data:  # neighbor for lammps calculation
-            idx_j = batch_data["ghost_neigh"]
-        else:
-            idx_j = batch_data["idx_j"]
-        if 'offset' in batch_data:
-            batch_data['rij'] = (
-                batch_data['coordinate'][idx_j]
-                + batch_data['offset']
-                - batch_data['coordinate'][idx_i]
+        idx_j = batch_data["idx_j"]
+        if "offset" in batch_data:
+            batch_data["rij"] = (
+                batch_data["coordinate"][idx_j]
+                + batch_data["offset"]
+                - batch_data["coordinate"][idx_i]
             )
         else:
-            batch_data['rij'] = (
-                batch_data['coordinate'][idx_j] - batch_data['coordinate'][idx_i]
+            batch_data["rij"] = (
+                batch_data["coordinate"][idx_j] - batch_data["coordinate"][idx_i]
             )
-    if 'dij' not in batch_data:
-        batch_data['dij'] = torch.norm(batch_data['rij'], dim=-1)
-    if 'uij' not in batch_data:
-        batch_data['uij'] = batch_data['rij'] / batch_data['dij'].unsqueeze(-1)
-    return batch_data['rij'], batch_data['dij'], batch_data['uij']
+    if "dij" not in batch_data:
+        batch_data["dij"] = torch.norm(batch_data["rij"], dim=-1)
+    if "uij" not in batch_data:
+        batch_data["uij"] = batch_data["rij"] / batch_data["dij"].unsqueeze(-1)
+    return batch_data["rij"], batch_data["dij"], batch_data["uij"]
 
 
 def find_spin(
     batch_data: Dict[str, torch.Tensor],
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    if 'mi' not in batch_data:
-        batch_data['mi'] = torch.norm(batch_data['spin'], dim=-1)
-    if 'si' not in batch_data:
-        norm = torch.where(batch_data['mi'] == 0.0, 1.0, batch_data['mi'])
-        batch_data['si'] = batch_data['spin'] / norm.unsqueeze(-1)
-    if 'sij' not in batch_data:
-        batch_data['sij'] = torch.sum(
-            batch_data['si'][batch_data['idx_i']]
-            * batch_data['si'][batch_data['idx_j']],
+    if "mi" not in batch_data:
+        batch_data["mi"] = torch.norm(batch_data["spin"], dim=-1)
+    if "si" not in batch_data:
+        norm = torch.where(batch_data["mi"] == 0.0, 1.0, batch_data["mi"])
+        batch_data["si"] = batch_data["spin"] / norm.unsqueeze(-1)
+    if "sij" not in batch_data:
+        batch_data["sij"] = torch.sum(
+            batch_data["si"][batch_data["idx_i"]]
+            * batch_data["si"][batch_data["idx_j"]],
             dim=1,
         )
-    return batch_data['mi'], batch_data['si'], batch_data['sij']
+    return batch_data["mi"], batch_data["si"], batch_data["sij"]
 
 
 def find_moment(batch_data: Dict[str, torch.Tensor], n_way: int) -> torch.Tensor:
-    if 'moment' + str(n_way) not in batch_data:
+    if "moment" + str(n_way) not in batch_data:
         find_distances(batch_data)
-        batch_data['moment' + str(n_way)] = multi_outer_product(
-            batch_data['uij'], n_way
+        batch_data["moment" + str(n_way)] = multi_outer_product(
+            batch_data["uij"], n_way
         )
-    return batch_data['moment' + str(n_way)]
+    return batch_data["moment" + str(n_way)]
 
 
 def find_spin_moment(batch_data: Dict[str, torch.Tensor], n_way: int) -> torch.Tensor:
-    if 'spin_moment' + str(n_way) not in batch_data:
-        batch_data['spin_moment' + str(n_way)] = multi_outer_product(
-            batch_data['si'], n_way
+    if "spin_moment" + str(n_way) not in batch_data:
+        batch_data["spin_moment" + str(n_way)] = multi_outer_product(
+            batch_data["si"], n_way
         )
-    return batch_data['spin_moment' + str(n_way)]
+    return batch_data["spin_moment" + str(n_way)]
 
 
 def get_elements(frames):
@@ -141,10 +139,10 @@ def get_mindist(frames):
 def translate_energy(frames):
     energy_peratom = []
     for atoms in frames:
-        energy_peratom.append(atoms.info['energy'] / len(atoms))
+        energy_peratom.append(atoms.info["energy"] / len(atoms))
     mean = np.mean(energy_peratom)
     for atoms in frames:
-        atoms.info['energy'] -= mean * len(atoms)
+        atoms.info["energy"] -= mean * len(atoms)
     return frames
 
 
@@ -213,7 +211,7 @@ def _scatter_mean(
 def progress_bar(i: int, n: int, interval: int = 100):
     if i % interval == 0:
         ii = int(i / n * 100)
-        print(f"\r{ii}%[{'*' * ii}{'-' * (100 - ii)}]", end=' ', file=sys.stderr)
+        print(f"\r{ii}%[{'*' * ii}{'-' * (100 - ii)}]", end=" ", file=sys.stderr)
 
 
 @torch.jit.script
