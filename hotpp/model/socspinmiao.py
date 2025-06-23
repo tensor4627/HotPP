@@ -476,8 +476,9 @@ class SOCSpinMiaoNet(AtomicModule):
         output_tensors_oe = self.readout_layer_oe(out_oe, batch_data)
 
         output_tensors = torch.jit.annotate(Dict[str, torch.Tensor], {})
-        for key in output_tensors_ee.keys() & output_tensors_oe.keys():
-            output_tensors[key] = output_tensors_ee[key] + output_tensors_oe[key]
+        for key in output_tensors_ee:
+            if key in output_tensors_oe:
+                output_tensors[key] = output_tensors_ee[key] + output_tensors_oe[key]
 
         if "site_energy" in output_tensors:
             output_tensors["site_energy"] = (

@@ -244,44 +244,6 @@ void PairSPINMIAO::compute(int eflag, int vflag)
         }
     }
 
-    // test
-    
-    ofstream spin_file("spin.txt", ios::app);
-    for (ii = 0; ii < inum; ++ii){
-        spin_file << spin[ii*3] <<" " << spin[ii*3+1] <<" "<< spin[ii*3+2] <<" " << "\n";
-    }
-    spin_file.close();
-    // ofstream cart_file("cart.txt", ios::app);
-    // for (ii = 0; ii < nall * 3; ++ii){
-    //     cart_file << cart[ii] << "\n";
-    // }
-    // cart_file.close();
-    
-    // ofstream batch_file("batch.txt", ios::app);
-    // for (ii = 0; ii < inum; ++ii){
-    //     batch_file << batch[ii] << " ";
-    // }
-    // batch_file.close();
-
-    // ofstream atom_file("atom_index.txt", ios::app);
-    // for (ii = 0; ii < totneigh * 2; ++ii){
-    //     atom_file << atom_index[ii] << " ";
-    // }
-    // atom_file.close();
-
-    // ofstream offset_file("offset.txt", ios::app);
-    // for (ii = 0; ii < totneigh; ++ii){
-    //     offset_file << idx_i[ii] << " "  << idx_j[ii] << " " 
-    //     << offset[ii * 3] << " " << offset[ii * 3 + 1] << " " << offset[ii * 3 + 2] << "\n";
-    // }
-    // offset_file.close();
-
-    // ofstream species_file("species.txt", ios::app);
-    // for (ii = 0; ii < inum; ++ii){
-    //     species_file << local_species[ii] << " ";
-    // }
-    // species_file.close();
-    
     auto cart_ = torch::from_blob(cart.data(), {inum, 3}, option1).to(device, true).to(tensor_type);
     auto spin_ = torch::from_blob(spin.data(), {inum, 3}, option1).to(device, true).to(tensor_type);
     auto idx_i_ = torch::from_blob(idx_i.data(), {totneigh}, option2).to(device, true);
@@ -315,15 +277,8 @@ void PairSPINMIAO::compute(int eflag, int vflag)
         {
             f[i][j] = forces[i*3+j];
             cached_torques[i*3+j] = torques[i*3+j];
-            if (i == 1) std::cout << "???" << update->ntimestep << "pytorch calc!!! " << atom->sp[i][0] << " " << atom->sp[i][1] << " " << atom->sp[i][2] << " " 
-        << atom->sp[i][3] << " " << cached_torques[i*3] << " " << cached_torques[i*3+1] << " " << cached_torques[i*3+2] << std::endl;
         }
     }
-    ofstream torque_file("torque.txt", ios::app);
-    for (ii = 0; ii < inum; ++ii){
-        torque_file << cached_torques[ii*3] <<" " << cached_torques[ii*3+1] <<" "<< cached_torques[ii*3+2] <<" " << "\n";
-    }
-    torque_file.close();
 
     if (eflag_global)
     {
@@ -331,6 +286,17 @@ void PairSPINMIAO::compute(int eflag, int vflag)
         auto energy = energy_tensor.data_ptr<double>();
         ev_tally(0, 0, nlocal, 1, energy[0], 0.0, 0.0, 0.0, 0.0, 0.0);
     }
+
+    // ofstream torque_file("torque.txt", ios::app);
+    // auto energy_tensor = results.at("energy_p").to(torch::kDouble).cpu();
+    // auto energy = energy_tensor.data_ptr<double>();
+    // torque_file << energy[0] << "\n";
+    // for (ii = 0; ii < inum; ++ii){
+    //     i = ilist[ii];
+    //     torque_file << i << " " << forces[i*3] << " " << forces[i*3+1] << " " << forces[i*3+2] << " " << 
+    //     cached_torques[i*3] <<" " << cached_torques[i*3+1] <<" "<< cached_torques[i*3+2] <<" " << "\n";
+    // }
+    // torque_file.close();
 
     if (eflag_atom)
     {
@@ -363,7 +329,6 @@ void PairSPINMIAO::compute(int eflag, int vflag)
 
 void PairSPINMIAO::compute_single_pair(int ii, double fmi[3])
 {
-    if (ii == 1) std::cout << ii << "Compute single pair" << std::endl; 
     if (cached_step != update->ntimestep)
     {
         // if the cached step is not equal to the current step, we need to recompute the forces
@@ -372,8 +337,5 @@ void PairSPINMIAO::compute_single_pair(int ii, double fmi[3])
     fmi[0] += cached_torques[ii*3];
     fmi[1] += cached_torques[ii*3+1];
     fmi[2] += cached_torques[ii*3+2];
-    if (ii == 1) std::cout << ii << " " << atom->sp[ii][0] << " " << atom->sp[ii][1] << " " << atom->sp[ii][2] << " " 
-    << atom->sp[ii][3] << " " 
-        << cached_torques[ii*3] << " " << cached_torques[ii*3+1] << " " << cached_torques[ii*3+2] << std::endl;
     return;
 }
