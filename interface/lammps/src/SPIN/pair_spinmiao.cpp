@@ -277,6 +277,7 @@ void PairSPINMIAO::compute(int eflag, int vflag)
         {
             f[i][j] = forces[i*3+j];
             cached_torques[i*3+j] = torques[i*3+j];
+            fm[i][j] += torques[i*3+j];
         }
     }
 
