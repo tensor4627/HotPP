@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 from typing import List, Dict, Optional
-from ..utils import _scatter_add, expand_to, add_scaling
+from ..utils import _scatter_add, expand_to, add_scaling, find_spin
 
 
 class AtomicModule(nn.Module):
@@ -31,8 +31,9 @@ class AtomicModule(nn.Module):
             batch_data["scaling"].requires_grad_()
             add_scaling(batch_data)
         if "spin_torques" in properties:
-            required_derivatives.append("spin")
-            batch_data["spin"].requires_grad_()
+            find_spin(batch_data)
+            required_derivatives.append("si")
+            batch_data["si"].requires_grad_()
         output_tensors = self.calculate(batch_data)
         #######################################
         if "descriptor" in properties:
@@ -136,7 +137,7 @@ class AtomicModule(nn.Module):
                     batch_data["stress_p"] = dE_dl / batch_data["volume"][:, None, None]
             #######################################
         if "spin_torques" in properties:
-            dE_dS = grads[required_derivatives.index("spin")]
+            dE_dS = grads[required_derivatives.index("si")]
             if dE_dS is not None:
                 batch_data["spin_torques_p"] = -dE_dS
         return batch_data

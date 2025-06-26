@@ -146,6 +146,7 @@ class SpinChebyshevPoly(RadialLayer):
         # set minimum to avoid NaN, for torch.cos(torch.arccos(x) * self.n) unstable at x=1
         x = 1 - 2 * (d.clamp(min=0.001, max=self.spin_max) / self.spin_max) ** 2
         out = (1 - torch.cos(torch.arccos(x) * self.n)) * 0.5
+        # out = torch.cos(torch.arccos(x) * self.n)
         return out
 
     def replicate(self):

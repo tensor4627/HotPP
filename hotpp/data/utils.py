@@ -191,8 +191,8 @@ def atoms_collate_fn(batch):
     coll_batch["batch"] = torch.repeat_interleave(
         torch.arange(len(batch)), repeats=coll_batch["n_atoms"].to(torch.long), dim=0
     )
-    coll_batch["n_batch"] = len(batch)
-    coll_batch["n_dim"] = elem["coordinate"].shape[1]
+    coll_batch["n_batch"] = torch.tensor(len(batch))
+    coll_batch["n_dim"] = torch.tensor(elem["coordinate"].shape[1])
     return coll_batch
 
 
