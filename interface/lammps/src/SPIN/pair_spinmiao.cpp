@@ -23,6 +23,8 @@
 #include "fix_nve_spin.h"
 #include "modify.h"
 
+#include "force.h"
+
 
 using namespace LAMMPS_NS;
 using namespace std;
@@ -276,8 +278,8 @@ void PairSPINMIAO::compute(int eflag, int vflag)
         for (j = 0; j < 3; ++j)
         {
             f[i][j] = forces[i*3+j];
-            cached_torques[i*3+j] = torques[i*3+j];
-            fm[i][j] += torques[i*3+j];
+            cached_torques[i*3+j] = torques[i*3+j] * 6.28318530717958647692 / force->hplanck;
+            fm[i][j] += cached_torques[i*3+j];
         }
     }
 
