@@ -9,7 +9,7 @@ def parse_args():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "-v", "--version", help="print version", action='version', version=__version__
+        "-v", "--version", help="print version", action="version", version=__version__
     )
     parser_log = argparse.ArgumentParser(
         add_help=False, formatter_class=argparse.ArgumentDefaultsHelpFormatter
@@ -75,7 +75,7 @@ def parse_args():
     parser_eval.add_argument(
         "-d", "--datapath", type=str, default="data.traj", help="dataset"
     )
-    parser_eval.add_argument("--datatype", type=str, default=None, help="datatype")
+    parser_eval.add_argument("--datatype", type=str, default="ase", help="datatype")
     parser_eval.add_argument(
         "-b", "--batchsize", type=int, default=32, help="batchsize"
     )
@@ -194,9 +194,9 @@ def parse_args():
 def main():
     args = parse_args()
     dict_args = vars(args)
-    if args.command in ['train']:
+    if args.command in ["train"]:
         set_logger(
-            name='hotpp', level=dict_args['log_level'], log_path=dict_args['log_path']
+            name="hotpp", level=dict_args["log_level"], log_path=dict_args["log_path"]
         )
         log = logging.getLogger(__name__)
         log.info(__picture__)
@@ -206,21 +206,21 @@ def main():
         os.chdir(hotpp_path)
         try:
             branch = (
-                subprocess.check_output(['git', 'rev-parse', '--abbrev-ref', 'HEAD'])
+                subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"])
                 .strip()
-                .decode('utf-8')
+                .decode("utf-8")
             )
             commit_id = (
-                subprocess.check_output(['git', 'rev-parse', 'HEAD'])
+                subprocess.check_output(["git", "rev-parse", "HEAD"])
                 .strip()
-                .decode('utf-8')
+                .decode("utf-8")
             )
             commit_message = (
-                subprocess.check_output(['git', 'log', '-1', '--pretty=%B'])
+                subprocess.check_output(["git", "log", "-1", "--pretty=%B"])
                 .strip()
-                .decode('utf-8')
+                .decode("utf-8")
             )
-            diff = subprocess.check_output(['git', 'diff']).strip().decode('utf-8')
+            diff = subprocess.check_output(["git", "diff"]).strip().decode("utf-8")
             log.debug(
                 f"\nBranch: {branch}\n"
                 f"Commit ID: {commit_id}\n"
@@ -234,7 +234,7 @@ def main():
     if args.command:
         try:
             f = getattr(
-                importlib.import_module('hotpp.entrypoints.{}'.format(args.command)),
+                importlib.import_module("hotpp.entrypoints.{}".format(args.command)),
                 "main",
             )
         except:
