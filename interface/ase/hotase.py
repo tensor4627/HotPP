@@ -69,6 +69,9 @@ class MiaoCalculator(Calculator):
                 1, 3, 3
             ),
             "batch": torch.zeros(len(atoms), dtype=torch.long, device=self.device),
+            "volume": torch.tensor(
+                [atoms.get_volume()], dtype=self.precision, device=self.device
+            ),
         }
 
         if self.spin:
@@ -84,9 +87,10 @@ class MiaoCalculator(Calculator):
         if "forces" in properties:
             self.results["forces"] = data["forces_p"].detach().cpu().numpy()
         if "stress" in properties:
-            virial = data["virial_p"].detach().cpu().numpy().reshape(-1)
+            # virial = data["virial_p"].detach().cpu().numpy().reshape(-1)
+            stress = data["stress_p"].detach().cpu().numpy().reshape(-1)
             if sum(atoms.get_pbc()) > 0:
-                stress = -0.5 * (virial.copy() + virial.copy().T) / atoms.get_volume()
+                stress = 0.5 * (stress.copy() + stress.copy().T)
                 self.results["stress"] = stress.flat[[0, 4, 8, 5, 2, 1]]
             else:
                 raise PropertyNotImplementedError

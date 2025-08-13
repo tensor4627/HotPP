@@ -5,7 +5,7 @@ from torch import nn
 from typing import List, Callable, Optional
 
 
-__all__ = ["ChebyshevPoly", "SpinChebyshevPoly", "BesselPoly", "MLPPoly"]
+__all__ = ["ChebyshevPoly", "SpinChebyshevPoly", "BesselPoly", "MLPPoly", "BehlerG2"]
 
 
 class ChebyshevPoly(RadialLayer):
@@ -149,3 +149,34 @@ class SpinChebyshevPoly(RadialLayer):
 
     def replicate(self):
         return self.__class__(self.spin_max, self.n_max)
+
+
+class BehlerG2(RadialLayer):
+    def __init__(
+        self,
+        r_max: Optional[float] = None,
+        n_max: Optional[int] = None,
+        offset: Optional[torch.Tensor] = None,
+        coeff: Optional[torch.Tensor] = None,
+        cutoff_fn: Optional[CutoffLayer] = None,
+    ) -> None:
+        if n_max is None:
+            n_max = len(offset)
+        super().__init__(n_channel=n_max, cutoff_fn=cutoff_fn)
+        if offset is None:
+            offset = torch.linspace(0.0, r_max, n_max)
+            coeff = torch.ones_like(offset) * -0.5 / (offset[1] - offset[0]).item() ** 2
+        offset.requires_grad_()
+        coeff.requires_grad_()
+        self.offset = nn.Parameter(offset)
+        self.coeff = nn.Parameter(coeff)
+
+    def radial(self, d: torch.Tensor) -> torch.Tensor:
+        return torch.exp(self.coeff * (d - self.offset.view(1, -1)) ** 2)
+
+    def replicate(self):
+        return self.__class__(
+            offset=self.offset.clone(),
+            coeff=self.coeff.clone(),
+            cutoff_fn=self.cutoff_fn,
+        )

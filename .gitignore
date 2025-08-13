@@ -14,15 +14,25 @@ __pycache__/
 *$py.class
 
 # Examples
-examples/*/*
-!examples/*/data
+examples/**
+!examples/*/
+!examples/*/data/
+!examples/*/data/**
 !examples/*/input.yaml
 !examples/*/*.ipynb
 !examples/*/*.ckpt
+
+!examples/*/eval/
+examples/*/eval/*
+!examples/*/eval/*.png
 # carbon
 !examples/carbon/force_constant_dft.npy
 # water
 !examples/water/lammps-infer.pt
+!examples/water/lmps/
+examples/water/lmps/*
+!examples/water/lmps/in.lammps
+!examples/water/lmps/*.png
 # C extensions
 *.so
 

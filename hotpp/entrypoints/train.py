@@ -265,7 +265,11 @@ def get_cutoff(p_dict):
 def get_radial(p_dict, cutoff_fn):
     cutoff = p_dict["cutoff"]
     radial_dict = p_dict["Model"]["RadialLayer"]
-    if "bessel" in radial_dict["type"]:
+    if "gaussian" in radial_dict["type"]:
+        radial_fn = BehlerG2(
+            r_max=cutoff, n_max=radial_dict["nBasis"], cutoff_fn=cutoff_fn
+        )
+    elif "bessel" in radial_dict["type"]:
         radial_fn = BesselPoly(
             r_max=cutoff, n_max=radial_dict["nBasis"], cutoff_fn=cutoff_fn
         )
