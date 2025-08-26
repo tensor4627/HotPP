@@ -490,7 +490,7 @@ def main(
         yaml.dump(stats, f)
     if load_model is not None and "ckpt" not in load_model:
         log.info(f"Load model from {load_model}")
-        model = torch.load(load_model)
+        model = torch.load(load_model, weights_only=False)
     else:
         ## TODO
         # mean and ground energy?

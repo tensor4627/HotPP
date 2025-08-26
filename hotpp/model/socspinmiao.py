@@ -430,8 +430,6 @@ class SOCSpinMiaoNet(AtomicModule):
         batch_data: Dict[str, torch.Tensor],
     ) -> Dict[str, torch.Tensor]:
         node_info_, edge_info_ = self.get_init_info(batch_data)
-        for en_equivalent in self.en_equivalent_blocks:
-            node_info_, edge_info_ = en_equivalent(node_info_, edge_info_, batch_data)
 
         mi, _, _ = find_spin(batch_data)
         node_info_[0] = node_info_[0] + self.spin_init(mi)
@@ -480,4 +478,7 @@ class SOCSpinMiaoNet(AtomicModule):
         _, dij, _ = find_distances(batch_data)
         rbf = self.radial_fn(dij)
         edge_info = {0: rbf}
+
+        for en_equivalent in self.en_equivalent_blocks:
+            node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
         return node_info, edge_info
