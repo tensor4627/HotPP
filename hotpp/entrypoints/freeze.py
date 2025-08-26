@@ -1,7 +1,6 @@
 import torch
 from ase.data import chemical_symbols, atomic_numbers
 
-
 def main(
     *args,
     model="model.pt",
