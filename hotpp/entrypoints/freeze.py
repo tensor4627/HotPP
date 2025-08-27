@@ -2,39 +2,6 @@ import torch
 from ase.data import chemical_symbols, atomic_numbers
 
 
-# For faster inference with frozen lattice (Spin lammps)
-def fix_init_info(model, fixed_file, device):
-    from ..data.utils import atoms_collate_fn, AtomsDataset
-    from typing import Dict
-    import types
-    from ase.io import read
-
-    data = AtomsDataset.atoms_to_data(
-        read(fixed_file),
-        cutoff=float(model.cutoff),
-        spin=True,
-    )
-    batch_data = atoms_collate_fn([data])
-
-    for key in batch_data:
-        if torch.is_tensor(batch_data[key]):
-            batch_data[key] = batch_data[key].to(device)
-
-    with torch.no_grad():
-        node_info, edge_info = model.models["main"].get_init_info(batch_data)
-
-    def get_fixed_init_info(
-        self,
-        batch_data: Dict[str, torch.Tensor],
-    ):
-        return node_info, edge_info
-
-    model.models["main"].get_init_info = types.MethodType(
-        get_fixed_init_info, model.models["main"]
-    )
-    return model
-
-
 def main(
     *args,
     model="model.pt",

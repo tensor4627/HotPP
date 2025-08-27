@@ -267,7 +267,7 @@ class SOCSpinConvLayer(nn.Module):
         spin = torch.jit.annotate(PARITY_TENSOR, {})
         for l in spin_:
             spin[l] = {PARITY_TO_LABEL[3 - (l % 2)]: spin_[l]}
-        spin[1]["ee"] = torch.cross(spin_i[1], spin_j[1])
+        spin[1]["ee"] = torch.cross(spin_i[1], spin_j[1], dim=-1)
         node = torch.jit.annotate(PARITY_TENSOR, {})
         for in_way in range(self.max_in_way + 1):
             if in_way not in node:
