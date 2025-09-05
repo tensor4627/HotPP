@@ -225,18 +225,32 @@ class SOCSpinConvLayer(nn.Module):
             max_y_way=max_m_way,
             max_z_way=max_m_way,
         )
-        self.node_r_product = TensorProductSpinLayer(
+        # self.node_r_product = TensorProductSpinLayer(
+        #     input_dim=output_dim,
+        #     output_dim=output_dim,
+        #     max_x_way=max_in_way,
+        #     max_y_way=max_r_way,
+        #     max_z_way=max_out_way,
+        # )
+        # self.noder_spin_product = TensorProductSpinLayer(
+        #     input_dim=output_dim,
+        #     output_dim=output_dim,
+        #     max_x_way=max_out_way,
+        #     max_y_way=max_m_way,
+        #     max_z_way=max_out_way,
+        # )
+        self.r_spin_product = TensorProductSpinLayer(
+            input_dim=output_dim,
+            output_dim=output_dim,
+            max_x_way=max_r_way,
+            max_y_way=max_m_way,
+            max_z_way=max_out_way,
+        )
+        self.node_rspin_product = TensorProductSpinLayer(
             input_dim=output_dim,
             output_dim=output_dim,
             max_x_way=max_in_way,
-            max_y_way=max_r_way,
-            max_z_way=max_out_way,
-        )
-        self.noder_spin_product = TensorProductSpinLayer(
-            input_dim=output_dim,
-            output_dim=output_dim,
-            max_x_way=max_out_way,
-            max_y_way=max_m_way,
+            max_y_way=max_out_way,
             max_z_way=max_out_way,
         )
         self.max_in_way = max_in_way
@@ -284,8 +298,10 @@ class SOCSpinConvLayer(nn.Module):
         r = torch.jit.annotate(PARITY_TENSOR, {})
         for l in r_:
             r[l] = {PARITY_TO_LABEL[3 - (l % 2) * 2]: r_[l]}
-        noder = self.node_r_product(node, r)
-        return self.noder_spin_product(noder, spin)
+        # noder = self.node_r_product(node, r)
+        # return self.noder_spin_product(noder, spin)
+        r_spin = self.r_spin_product(r, spin)
+        return self.node_rspin_product(node, r_spin)
 
 
 class SOCSpinMiaoBlock(nn.Module):
@@ -450,16 +466,6 @@ class SOCSpinMiaoNet(AtomicModule):
 
         for en_equivalent in self.en_equivalent_spin_blocks:
             node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
-            # for l in range(1):
-            #     for k in ["ee", "oe", "eo", "oo"]:
-            #         if k in input_tensors[l]:
-            #             xx = input_tensors[l][k][:, 0]
-            #             print(
-            #                 l,
-            #                 k,
-            #                 xx.reshape(2, -1, *xx.shape[1:]).transpose(0, 1).sum(0),
-            #             )
-            # print("!!!!!!!!!!!!!!!!")
 
         out_ee = torch.jit.annotate(Dict[int, torch.Tensor], {})
         for l in node_info:
