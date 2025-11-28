@@ -23,31 +23,40 @@ def plot_prop(prop):
     # titile
     plt.title("HotPP {0} vs DFT {0}".format(prop), fontsize=16)
     # axis
-    ymajorFormatter = ticker.FormatStrFormatter('%.1f') 
-    xmajorFormatter = ticker.FormatStrFormatter('%.1f') 
+    ymajorFormatter = ticker.FormatStrFormatter("%.1f")
+    xmajorFormatter = ticker.FormatStrFormatter("%.1f")
     ax.xaxis.set_major_formatter(xmajorFormatter)
     ax.yaxis.set_major_formatter(ymajorFormatter)
-    ax.set_xlabel('DFT  {}'.format(prop), fontsize=14)
-    ax.set_ylabel('HotPP {}'.format(prop), fontsize=14)
-    ax.spines['bottom'].set_linewidth(3)
-    ax.spines['left'].set_linewidth(3)
-    ax.spines['right'].set_linewidth(3)
-    ax.spines['top'].set_linewidth(3)    
+    ax.set_xlabel("DFT  {}".format(prop), fontsize=14)
+    ax.set_ylabel("HotPP {}".format(prop), fontsize=14)
+    ax.spines["bottom"].set_linewidth(3)
+    ax.spines["left"].set_linewidth(3)
+    ax.spines["right"].set_linewidth(3)
+    ax.spines["top"].set_linewidth(3)
     ax.tick_params(labelsize=16)
     # scatter
     ax.scatter(x, y)
     # diagonal line
     s = min(np.min(x), np.min(y))
     e = max(np.max(x), np.max(y))
-    ax.plot([s, e], [s, e], color='black',linewidth=3,linestyle='--',)
+    ax.plot(
+        [s, e],
+        [s, e],
+        color="black",
+        linewidth=3,
+        linestyle="--",
+    )
     # rmse
     rmse = np.sqrt(np.mean((x - y) ** 2))
     mae = np.mean(np.abs(x - y))
-    plt.text(0.85 * s + 0.15 * e,
-             0.15 * s + 0.85 * e,
-             "RMSE: {:.3f}\nMAE: {:.3f}".format(rmse, mae), fontsize=14)
-    plt.savefig('{}.png'.format(prop))
-    print(f"{prop:^12}: {rmse:.4f} {mae:.4f}")
+    plt.text(
+        0.85 * s + 0.15 * e,
+        0.15 * s + 0.85 * e,
+        "RMSE: {:.3f}\nMAE: {:.3f}".format(rmse, mae),
+        fontsize=14,
+    )
+    plt.savefig("{}.png".format(prop))
+    print(f"{prop:^12}: {rmse:.4e} {mae:.4e}")
     return None
 
 

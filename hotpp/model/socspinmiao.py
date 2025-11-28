@@ -281,7 +281,7 @@ class SOCSpinConvLayer(nn.Module):
         spin = torch.jit.annotate(PARITY_TENSOR, {})
         for l in spin_:
             spin[l] = {PARITY_TO_LABEL[3 - (l % 2)]: spin_[l]}
-        spin[1]["ee"] = torch.cross(spin_i[1], spin_j[1], dim=-1)
+        # spin[1]["ee"] = torch.cross(spin_i[1], spin_j[1], dim=-1)
         node = torch.jit.annotate(PARITY_TENSOR, {})
         for in_way in range(self.max_in_way + 1):
             if in_way not in node:
@@ -473,16 +473,17 @@ class SOCSpinMiaoNet(AtomicModule):
                 out_ee[l] = node_info[l]["ee"]
         output_tensors_ee = self.readout_layer_ee(out_ee, batch_data)
 
-        out_oe = torch.jit.annotate(Dict[int, torch.Tensor], {})
-        for l in node_info:
-            if "oe" in node_info[l]:
-                out_oe[l] = node_info[l]["oe"]
-        output_tensors_oe = self.readout_layer_oe(out_oe, batch_data)
+        # out_oe = torch.jit.annotate(Dict[int, torch.Tensor], {})
+        # for l in node_info:
+        #     if "oe" in node_info[l]:
+        #         out_oe[l] = node_info[l]["oe"]
+        # output_tensors_oe = self.readout_layer_oe(out_oe, batch_data)
 
         output_tensors = torch.jit.annotate(Dict[str, torch.Tensor], {})
         for key in output_tensors_ee:
-            if key in output_tensors_oe:
-                output_tensors[key] = output_tensors_ee[key] + output_tensors_oe[key]
+            # if key in output_tensors_oe:
+            #     output_tensors[key] = output_tensors_ee[key] + output_tensors_oe[key]
+            output_tensors[key] = output_tensors_ee[key]
 
         if "site_energy" in output_tensors:
             output_tensors["site_energy"] = (

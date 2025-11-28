@@ -131,10 +131,12 @@ class SpinChebyshevPoly(RadialLayer):
     def __init__(
         self,
         spin_max: float,
+        spin_min: float = 0.1,
         n_max: int = 8,
     ) -> None:
         super().__init__(n_channel=n_max - 1)
         self.spin_max = spin_max
+        self.spin_min = spin_min
         self.n_max = n_max
         n = torch.arange(1, self.n_max)
         self.register_buffer("n", n)
@@ -144,7 +146,7 @@ class SpinChebyshevPoly(RadialLayer):
         d: torch.Tensor,
     ) -> torch.Tensor:
         # set minimum to avoid NaN, for torch.cos(torch.arccos(x) * self.n) unstable at x=1
-        x = 1 - 2 * (d.clamp(min=0.001, max=self.spin_max) / self.spin_max) ** 2
+        x = 1 - 2 * (d.clamp(min=self.spin_min, max=self.spin_max) / self.spin_max) ** 2
         out = (1 - torch.cos(torch.arccos(x) * self.n)) * 0.5
         # out = torch.cos(torch.arccos(x) * self.n)
         return out
