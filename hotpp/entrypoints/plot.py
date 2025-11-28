@@ -17,14 +17,14 @@ def plot_prop(prop):
         y = np.load("output_{}.npy".format(prop))
     x = x.reshape(-1)
     y = y.reshape(-1)
-    fig = plt.figure()
+    fig = plt.figure(figsize=(16, 16))
     ax = plt.gca()
     ax.set_aspect(1)
     # titile
     plt.title("HotPP {0} vs DFT {0}".format(prop), fontsize=16)
     # axis
-    ymajorFormatter = ticker.FormatStrFormatter('%.1f') 
-    xmajorFormatter = ticker.FormatStrFormatter('%.1f') 
+    ymajorFormatter = ticker.FormatStrFormatter('%.2e') 
+    xmajorFormatter = ticker.FormatStrFormatter('%.2e') 
     ax.xaxis.set_major_formatter(xmajorFormatter)
     ax.yaxis.set_major_formatter(ymajorFormatter)
     ax.set_xlabel('DFT  {}'.format(prop), fontsize=14)
@@ -45,9 +45,9 @@ def plot_prop(prop):
     mae = np.mean(np.abs(x - y))
     plt.text(0.85 * s + 0.15 * e,
              0.15 * s + 0.85 * e,
-             "RMSE: {:.3f}\nMAE: {:.3f}".format(rmse, mae), fontsize=14)
+             "RMSE: {:.4e}\nMAE: {:.4e}".format(rmse, mae), fontsize=14)
     plt.savefig('{}.png'.format(prop))
-    print(f"{prop:^12}: {rmse:.4f} {mae:.4f}")
+    print(f"{prop:^12}: {rmse:.4e} {mae:.4e}")
     return None
 
 
