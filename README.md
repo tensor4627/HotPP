@@ -88,7 +88,7 @@ source <your-path-to>/auto_complete.sh
 ## LAMMPS
 
 # Contributors
-HotPP is developed by Prof. Jian Sun's group at the School of Physics at Nanjing University.
+HotPP is developed by Prof. Jian Sun's group (https://sun.nju.edu.cn) at the School of Physics at Nanjing University.
 
 The contributors are:
 - Jian Sun
