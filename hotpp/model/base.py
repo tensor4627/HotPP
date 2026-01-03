@@ -31,9 +31,15 @@ class AtomicModule(nn.Module):
             batch_data["scaling"].requires_grad_()
             add_scaling(batch_data)
         if "spin_torques" in properties:
+            """
+            # 不是，到底是对单位磁矩导还是对磁矩导啊
             find_spin(batch_data)
             required_derivatives.append("si")
             batch_data["si"].requires_grad_()
+            """
+            required_derivatives.append("spin")
+            batch_data["spin"].requires_grad_()
+            find_spin(batch_data)
         output_tensors = self.calculate(batch_data)
         #######################################
         if "descriptor" in properties:
@@ -137,7 +143,8 @@ class AtomicModule(nn.Module):
                     batch_data["stress_p"] = dE_dl / batch_data["volume"][:, None, None]
             #######################################
         if "spin_torques" in properties:
-            dE_dS = grads[required_derivatives.index("si")]
+            #dE_dS = grads[required_derivatives.index("si")]
+            dE_dS = grads[required_derivatives.index("spin")]
             if dE_dS is not None:
                 batch_data["spin_torques_p"] = -dE_dS
         return batch_data
