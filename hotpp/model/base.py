@@ -30,6 +30,13 @@ class AtomicModule(nn.Module):
             ).repeat(batch_data["n_batch"], 1, 1)
             batch_data["scaling"].requires_grad_()
             add_scaling(batch_data)
+        if "magnetic_forces" in properties:
+            """
+            # 不是，到底是对单位磁矩导还是对磁矩导啊
+            """
+            required_derivatives.append("spin")
+            batch_data["spin"].requires_grad_()
+            find_spin(batch_data)
         if "spin_torques" in properties:
             find_spin(batch_data)
             required_derivatives.append("si")
@@ -136,10 +143,15 @@ class AtomicModule(nn.Module):
                 if "stress" in properties:
                     batch_data["stress_p"] = dE_dl / batch_data["volume"][:, None, None]
             #######################################
-        if "spin_torques" in properties:
-            dE_dS = grads[required_derivatives.index("si")]
+        if "magnetic_forces" in properties:
+            # dE_dS = grads[required_derivatives.index("si")]
+            dE_dS = grads[required_derivatives.index("spin")]
             if dE_dS is not None:
-                batch_data["spin_torques_p"] = -dE_dS
+                batch_data["magnetic_forces_p"] = -dE_dS
+        if "spin_torques" in properties:
+            dE_ds = grads[required_derivatives.index("si")]
+            if dE_ds is not None:
+                batch_data["spin_torques_p"] = -dE_ds
         return batch_data
 
     def calculate(self):

@@ -28,7 +28,8 @@ def main(
         if "embedding_layer" in name:
             new_weight = torch.zeros(len(all_elements), value.shape[1])
             for i, n in enumerate(all_elements):
-                new_weight[i] = value[n].data
+                if n < value.shape[0]:
+                    new_weight[i] = value[n].data
             value.data = new_weight
     for name, value in model.named_buffers():
         if "atomic_number_to_type" in name:
