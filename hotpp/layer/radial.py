@@ -131,7 +131,7 @@ class SpinChebyshevPoly(RadialLayer):
     def __init__(
         self,
         spin_max: float,
-        spin_min: float = 0.1,
+        spin_min: float = 0.001,
         n_max: int = 8,
     ) -> None:
         super().__init__(n_channel=n_max - 1)

@@ -116,6 +116,7 @@ class AtomsDataset(Dataset, abc.ABC):
             "dipole": (1, dim),
             "polarizability": (1, dim, dim),
             "spin_torques": (len(atoms), dim),
+            "magnetic_forces": (len(atoms), dim),
             "direct_forces": (len(atoms), dim),
             "peratom_tensor": (len(atoms), dim, dim),
             "l3_tensor": (1, dim, dim, dim),
