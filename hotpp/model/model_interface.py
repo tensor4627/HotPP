@@ -9,68 +9,91 @@ import logging
 
 log = logging.getLogger(__name__)
 
+
 class LitAtomicModule(pl.LightningModule):
 
-    def __init__(self,
-                 model: AtomicModule,
-                 p_dict: Dict,
+    def __init__(
+        self,
+        model: AtomicModule,
+        p_dict: Dict,
     ):
         super().__init__()
         self.p_dict = p_dict
         self.model = model
         self.loss_calculator = self.get_loss_calculator()
 
-        grad_prop = set(['forces', 'virial', 'stress', 'spin_torques'])
-        self.required_derivatives = len(grad_prop.intersection(self.p_dict["Train"]['targetProp'])) > 0
+        grad_prop = set(["forces", "virial", "stress", "spin_torques"])
+        self.required_derivatives = (
+            len(grad_prop.intersection(self.p_dict["Train"]["targetProp"])) > 0
+        )
         # self.save_hyperparameters(ignore=['model'])
 
-    def forward(self,
-                batch_data   : Dict[str, torch.Tensor],
-                properties   : Optional[List[str]]=None,
-                create_graph : bool=True,
-                ) -> Dict[str, torch.Tensor]:
+    def forward(
+        self,
+        batch_data: Dict[str, torch.Tensor],
+        properties: Optional[List[str]] = None,
+        create_graph: bool = True,
+    ) -> Dict[str, torch.Tensor]:
         results = self.model(batch_data, properties, create_graph)
         return results
 
     def get_loss_calculator(self):
-        train_dict = self.p_dict['Train']
-        target = train_dict['targetProp']
-        weight = train_dict['weight']
+        train_dict = self.p_dict["Train"]
+        target = train_dict["targetProp"]
+        weight = train_dict["weight"]
         weights = {p: w for p, w in zip(target, weight)}
-        if train_dict['allowMissing']:
+        if train_dict["allowMissing"]:
             # TODO: rewrite loss function
-            if train_dict['forceScale'] > 0:
+            if train_dict["forceScale"] > 0:
                 raise Exception("Now forceScale not support allowMissing!")
             return MissingValueLoss(weights, loss_fn=F.mse_loss)
-        elif train_dict['huberDelta'] > 0:
-            return MACEHuberLoss(weights, huber_delta=train_dict['huberDelta'])
+        elif train_dict["huberDelta"] > 0:
+            return MACEHuberLoss(weights, huber_delta=train_dict["huberDelta"])
         else:
-            if train_dict['forceScale'] > 0:
-                return ForceScaledLoss(weights, loss_fn=F.mse_loss, scaled=train_dict['forceScale'])
+            if train_dict["forceScale"] > 0:
+                return ForceScaledLoss(
+                    weights, loss_fn=F.mse_loss, scaled=train_dict["forceScale"]
+                )
             else:
                 return Loss(weights, loss_fn=F.mse_loss)
 
     def training_step(self, batch, batch_idx):
-        self.model(batch, self.p_dict["Train"]['targetProp'])
+        self.model(batch, self.p_dict["Train"]["targetProp"])
         loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
-        self.log("train_loss", loss)
+        # 训练：只记录当前 step 当前卡的值（实时显示，不跨卡同步）
+        self.log("train_loss", loss, on_step=True, on_epoch=False)
         for prop in loss_dict:
-            self.log(f'train_{prop}', loss_dict[prop])
+            self.log(f"train_{prop}", loss_dict[prop], on_step=True, on_epoch=False)
         return loss
 
     def validation_step(self, batch, batch_idx):
         torch.set_grad_enabled(self.required_derivatives)
-        self.model(batch, self.p_dict["Train"]['targetProp'], create_graph=False)
+        self.model(batch, self.p_dict["Train"]["targetProp"], create_graph=False)
         loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
-        self.log("val_loss", loss, batch_size=batch['n_atoms'].shape[0])
+        # 验证：全局聚合所有卡的结果（必须 sync_dist）
+        self.log(
+            "val_loss",
+            loss,
+            batch_size=batch["n_atoms"].shape[0],
+            on_step=False,
+            on_epoch=True,
+            sync_dist=True,
+        )
         for prop in loss_dict:
-            self.log(f'val_{prop}', loss_dict[prop], batch_size=batch['n_atoms'].shape[0])
+            self.log(
+                f"val_{prop}",
+                loss_dict[prop],
+                batch_size=batch["n_atoms"].shape[0],
+                on_step=False,
+                on_epoch=True,
+                sync_dist=True,
+            )
 
     def test_step(self, batch, batch_idx):
         torch.set_grad_enabled(self.required_derivatives)
-        self.model(batch, self.p_dict["Train"]['targetProp'], create_graph=False)
+        self.model(batch, self.p_dict["Train"]["targetProp"], create_graph=False)
         loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
-        loss_dict['test_loss'] = loss
+        loss_dict["test_loss"] = loss
         self.log_dict(loss_dict)
         return loss_dict
 
@@ -94,11 +117,13 @@ class LitAtomicModule(pl.LightningModule):
                     readout[name] = param
                 else:
                     others[name] = param
-        log.debug(f"\nEquivalent weight: {list(decay_interactions.keys())}"
-                  f"\nEquivalent bias  : {list(no_decay_interactions.keys())}"
-                  f"\nEmbedding        : {list(embedding.keys())}"
-                  f"\nReadout          : {list(readout.keys())}"
-                  f"\nOthers           : {list(others.keys())}")
+        log.debug(
+            f"\nEquivalent weight: {list(decay_interactions.keys())}"
+            f"\nEquivalent bias  : {list(no_decay_interactions.keys())}"
+            f"\nEmbedding        : {list(embedding.keys())}"
+            f"\nReadout          : {list(readout.keys())}"
+            f"\nOthers           : {list(others.keys())}"
+        )
         param_options = dict(
             params=[
                 {
@@ -131,45 +156,44 @@ class LitAtomicModule(pl.LightningModule):
             amsgrad=opt_dict["amsGrad"],
         )
 
-        if opt_dict['type'] == "Adam":
+        if opt_dict["type"] == "Adam":
             return torch.optim.Adam(**param_options)
-        elif opt_dict['type'] == "AdamW":
+        elif opt_dict["type"] == "AdamW":
             return torch.optim.AdamW(**param_options)
         else:
             raise Exception("Unsupported optimizer: {}!".format(opt_dict["type"]))
 
     def get_lr_scheduler(self, optimizer):
         lr_dict = self.p_dict["Train"]["LrScheduler"]
-        if lr_dict['type'] == "exponential":
+        if lr_dict["type"] == "exponential":
             return torch.optim.lr_scheduler.ExponentialLR(
-                optimizer=optimizer,
-                gamma=lr_dict['gamma']
-                )
-        elif lr_dict['type'] == "reduceOnPlateau":
+                optimizer=optimizer, gamma=lr_dict["gamma"]
+            )
+        elif lr_dict["type"] == "reduceOnPlateau":
             scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-                    optimizer=optimizer,
-                    factor=lr_dict['lrFactor'],
-                    patience=lr_dict['patience']
-                    )
+                optimizer=optimizer,
+                factor=lr_dict["lrFactor"],
+                patience=lr_dict["patience"],
+            )
             if isinstance(self.p_dict["Train"]["evalStepInterval"], int):
                 lr_scheduler_config = {
-                        "scheduler": scheduler,
-                        "interval": "step",
-                        "monitor": "val_loss",
-                        "frequency": self.p_dict["Train"]["evalStepInterval"],
-                        }
+                    "scheduler": scheduler,
+                    "interval": "step",
+                    "monitor": "val_loss",
+                    "frequency": self.p_dict["Train"]["evalStepInterval"],
+                }
             else:
                 lr_scheduler_config = {
-                        "scheduler": scheduler,
-                        "interval": "epoch",
-                        "monitor": "val_loss",
-                        "frequency": self.p_dict["Train"]["evalEpochInterval"],
-                        }
+                    "scheduler": scheduler,
+                    "interval": "epoch",
+                    "monitor": "val_loss",
+                    "frequency": self.p_dict["Train"]["evalEpochInterval"],
+                }
             return lr_scheduler_config
-        elif lr_dict['type'] == "constant":
+        elif lr_dict["type"] == "constant":
             return None
         else:
-            raise Exception("Unsupported LrScheduler: {}!".format(lr_dict['type']))
+            raise Exception("Unsupported LrScheduler: {}!".format(lr_dict["type"]))
 
     def configure_optimizers(self):
         optimizer = self.get_optimizer()
@@ -186,7 +210,11 @@ class LitAtomicModule(pl.LightningModule):
 
         # manually warm up lr without a scheduler
         if self.trainer.global_step < self.p_dict["Train"]["warmupSteps"]:
-            lr_scale = min(1.0, float(self.trainer.global_step + 1) / self.p_dict["Train"]["warmupSteps"])
+            lr_scale = min(
+                1.0,
+                float(self.trainer.global_step + 1)
+                / self.p_dict["Train"]["warmupSteps"],
+            )
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_scale * self.p_dict["Train"]["Optimizer"]["learningRate"]
 
