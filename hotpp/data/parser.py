@@ -4,7 +4,9 @@ from typing import Union, List, Tuple, Dict
 from . import *
 import numpy as np
 from ase.io import read
+import torch
 from torch.utils.data import DataLoader, BatchSampler, RandomSampler, SequentialSampler
+from torch.utils.data.distributed import DistributedSampler
 from .utils import MaxEdgeSampler, MaxNodeSampler, atoms_collate_fn, AtomsDataset
 
 
@@ -83,29 +85,41 @@ class DatasetParser:
         )
 
     def get_dataloader(
-        self, dataset: AtomsDataset, batch: int, shuffle: bool = True
+            self, dataset: AtomsDataset, batch: int, shuffle: bool = True, drop_last: bool = False,
     ) -> DataLoader:
-        if shuffle:
-            sampler = RandomSampler(dataset)
-        else:
-            sampler = SequentialSampler(dataset)
-        if self.data_dict["batchType"] == "structure":
-            batch_sampler = BatchSampler(
-                sampler,
-                batch_size=self.data_dict["trainBatch"],
-                drop_last=False,
-            )
-        elif self.data_dict["batchType"] == "edge":
-            batch_sampler = MaxEdgeSampler(sampler, batch_size=batch)
-        elif self.data_dict["batchType"] == "node":
-            batch_sampler = MaxNodeSampler(sampler, batch_size=batch)
+        #is_distributed = torch.distributed.is_initialized()
+        #if is_distributed:
+        #    sampler = DistributedSampler(dataset, shuffle=shuffle, drop_last=drop_last)
+        #else:
+        #    sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+        #sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+        #print(f"rank: {os.environ['RANK']} | Sampler len: {len(sampler)} | Dataset len: {len(dataset)}")
+        #if self.data_dict["batchType"] == "structure":
+        #    batch_sampler = BatchSampler(
+        #        sampler,
+        #        batch_size=batch,
+        #        drop_last=drop_last,
+        #    )
+        #elif self.data_dict["batchType"] == "edge":
+        #    batch_sampler = MaxEdgeSampler(sampler, batch_size=batch)
+        #elif self.data_dict["batchType"] == "node":
+        #    batch_sampler = MaxNodeSampler(sampler, batch_size=batch)
+        #dataloader = DataLoader(
+        #    dataset,
+        #    batch_sampler=batch_sampler,
+        #    collate_fn=atoms_collate_fn,
+        #    num_workers=self.data_dict["numWorkers"],
+        #    pin_memory=self.data_dict["pinMemory"],
+        #)
         dataloader = DataLoader(
-            dataset,
-            batch_sampler=batch_sampler,
-            collate_fn=atoms_collate_fn,
-            num_workers=self.data_dict["numWorkers"],
-            pin_memory=self.data_dict["pinMemory"],
-        )
+                dataset,
+                batch_size=batch,
+                collate_fn=atoms_collate_fn,
+                shuffle=shuffle,
+                drop_last=drop_last,
+                num_workers=self.data_dict["numWorkers"],
+                pin_memory=self.data_dict["pinMemory"],
+                )
         log.debug(f'numWorkers: {self.data_dict["numWorkers"]}')
         return dataloader
 

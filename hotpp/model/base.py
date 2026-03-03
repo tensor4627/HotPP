@@ -23,14 +23,16 @@ class AtomicModule(nn.Module):
             batch_data["coordinate"].requires_grad_()
         if "virial" in properties or "stress" in properties:
             required_derivatives.append("scaling")
+            """
             batch_data["scaling"] = torch.eye(
                 batch_data["n_dim"],
                 dtype=batch_data["coordinate"].dtype,
                 device=batch_data["coordinate"].device,
             ).repeat(batch_data["n_batch"], 1, 1)
+            """
             batch_data["scaling"].requires_grad_()
             add_scaling(batch_data)
-        if "magnetic_forces" in properties:
+        if "magnetic_forces" in properties or "projected_fm" in properties:
             """
             # 不是，到底是对单位磁矩导还是对磁矩导啊
             """
@@ -143,11 +145,13 @@ class AtomicModule(nn.Module):
                 if "stress" in properties:
                     batch_data["stress_p"] = dE_dl / batch_data["volume"][:, None, None]
             #######################################
-        if "magnetic_forces" in properties:
+        if "magnetic_forces" in properties or "projected_fm" in properties:
             # dE_dS = grads[required_derivatives.index("si")]
             dE_dS = grads[required_derivatives.index("spin")]
             if dE_dS is not None:
                 batch_data["magnetic_forces_p"] = -dE_dS
+                si = batch_data["si"].detach()
+                batch_data["projected_fm_p"] = dE_dS - torch.sum(dE_dS * si, dim=1, keepdim=True) * si
         if "spin_torques" in properties:
             dE_ds = grads[required_derivatives.index("si")]
             if dE_ds is not None:

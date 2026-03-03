@@ -3,6 +3,7 @@ import numpy as np
 import torch
 from torch import nn
 import pytorch_lightning as pl
+from pytorch_lightning.utilities import rank_zero_only
 from pytorch_lightning.callbacks import ModelCheckpoint, LearningRateMonitor
 import torch.nn.functional as F
 from torch.optim.swa_utils import AveragedModel
@@ -42,6 +43,7 @@ DefaultPara = {
     "seed": np.random.randint(0, 100000000),
     "device": "cuda" if torch.cuda.is_available() else "cpu",
     "precision": "float",
+    "strategy": "auto",
     "Data": {
         "path": os.getcwd(),
         "trainBatch": 32,
@@ -235,6 +237,8 @@ def get_stats(data_dict, dataset):
                 std = dataset.forces_std
             except:
                 std = 1.0
+        dataset._train_dataloader = None
+        dataset._valid_dataloader = None
 
     EnvPara.ELEMENTS = elements
     log.info(f"n_neighbor   : {n_neighbor}")
@@ -448,22 +452,28 @@ def main(
     load_checkpoint=None,
     **kwargs,
 ):
+    is_rank0 = int(os.environ["RANK"]) == 0
+
     # Default values
     p_dict = DefaultPara
     with open(input_file) as f:
         update_dict(p_dict, yaml.load(f, Loader=yaml.FullLoader))
+
+    # === rank0 专属：创建输出目录 & 写文件 ===
     p_dict["outputDir"] = os.path.join(p_dict["workDir"], output_folder)
-    if os.path.exists(p_dict["outputDir"]):
-        i = 1
-        while os.path.exists(f"{p_dict['outputDir']}{i}"):
-            i += 1
-        shutil.move(p_dict["outputDir"], f"{p_dict['outputDir']}{i}")
-        os.system(f"cp log.txt input.yaml allpara.yaml {p_dict['outputDir']}{i}")
-    os.makedirs(p_dict["outputDir"])
+    if is_rank0:
+        if os.path.exists(p_dict["outputDir"]):
+            i = 1
+            while os.path.exists(f"{p_dict['outputDir']}{i}"):
+                i += 1
+            shutil.move(p_dict["outputDir"], f"{p_dict['outputDir']}{i}")
+            os.system(f"cp log.txt input.yaml allpara.yaml {p_dict['outputDir']}{i}")
+        os.makedirs(p_dict["outputDir"])
 
-    with open("allpara.yaml", "w") as f:
-        yaml.dump(p_dict, f)
+        with open("allpara.yaml", "w") as f:
+            yaml.dump(p_dict, f)
 
+    # === 所有进程必须执行：随机种子 & 环境参数 ===
     setup_seed(p_dict["seed"])
     log.info("Using seed {}".format(p_dict["seed"]))
 
@@ -473,7 +483,7 @@ def main(
     EnvPara.SHARE_RADIAL_PARA = p_dict["Model"]["shareRadialPara"]
     if p_dict["precision"] == "double":
         EnvPara.FLOAT_PRECISION = torch.float64
-
+    # === 所有进程必须执行：数据集 & dataloader ===
     log.info(f"Preparing data...")
     dataset = LitAtomsDataset(p_dict)
     dataset.setup()
@@ -486,8 +496,9 @@ def main(
         "std": float(std),
         "mean": float(mean),
     }
-    with open("metadata.yaml", "w") as f:
-        yaml.dump(stats, f)
+    if is_rank0:
+        with open("metadata.yaml", "w") as f:
+            yaml.dump(stats, f)
     if load_model is not None and "ckpt" not in load_model:
         log.info(f"Load model from {load_model}")
         model = torch.load(load_model, weights_only=False)
@@ -499,32 +510,30 @@ def main(
         model.register_buffer(
             "cutoff", torch.tensor(p_dict["cutoff"], dtype=torch.float64)
         )
-
     if load_model is not None and "ckpt" in load_model:
         lit_model = LitAtomicModule.load_from_checkpoint(
             load_model, model=model, p_dict=p_dict
         )
     else:
         lit_model = LitAtomicModule(model=model, p_dict=p_dict)
-
     if load_checkpoint is not None:
         ckpt = torch.load(load_checkpoint)
         p_dict["Train"]["maxEpoch"] += ckpt["epoch"]
         p_dict["Train"]["maxStep"] += ckpt["global_step"]
-
+    # === rank0 专属：logger & callbacks ===
     logger = pl.loggers.TensorBoardLogger(save_dir=p_dict["outputDir"])
     callbacks = [
-        SaveModelCheckpoint(
-            dirpath=p_dict["outputDir"],
-            filename="{epoch}-{step}-{val_loss:.4f}",
-            save_top_k=5,
-            monitor="val_loss",
-        ),
-        LearningRateMonitor(),
-        LogAllLoss(p_dict["Train"]["targetProp"]),
-    ]
-
+            SaveModelCheckpoint(
+                dirpath=p_dict["outputDir"],
+                filename="{epoch}-{step}-{val_loss:.4f}",
+                save_top_k=5,
+                monitor="val_loss",
+            ),
+            LearningRateMonitor(),
+            LogAllLoss(p_dict["Train"]["targetProp"]),
+        ]
     trainer = pl.Trainer(
+        strategy=p_dict["strategy"],
         logger=logger,
         callbacks=callbacks,
         default_root_dir=".",
@@ -548,8 +557,7 @@ def main(
     else:
         trainer.fit(
             lit_model,
-            train_dataloaders=dataset.train_dataloader(),
-            val_dataloaders=dataset.val_dataloader(),
+            datamodule=dataset
         )
 
 
