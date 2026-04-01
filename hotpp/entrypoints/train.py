@@ -327,6 +327,7 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
     target_way = {}
     if (
         ("energy" in target)
+        or ("site_energy" in target)
         or ("forces" in target)
         or ("virial" in target)
         or ("spin_torques" in target)
