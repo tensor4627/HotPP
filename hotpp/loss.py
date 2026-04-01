@@ -6,7 +6,7 @@ from .utils import expand_to
 
 class Loss:
 
-    atom_prop = ["forces", "spin_torques", "direct_forces", "peratom_tensor", "peratom_l3_tensor", "magnetic_forces", "projected_fm"]
+    atom_prop = ["forces", "spin_torques", "direct_forces", "peratom_tensor", "peratom_l3_tensor", "magnetic_forces", "projected_fm", "site_energy"]
     structure_prop = ["energy", "virial", "dipole", "polarizability", "l3_tensor", "stress"]
 
     def __init__(self,
