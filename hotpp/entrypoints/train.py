@@ -453,7 +453,7 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
             max_out_way=max_out_way,
             output_dim=output_dim,
             activate_fn=model_dict["activateFn"],
-            target_way={"charge": 0},
+            target_way={"site_energy": 0},
             mean=mean,
             std=std,
             norm_factor=n_neighbor,
