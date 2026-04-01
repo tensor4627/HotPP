@@ -28,10 +28,11 @@ class SimpleCoulomb(MiaoNet):
             node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
         output_tensors = self.readout_layer(node_info, batch_data)
 
-        charge = output_tensors["charge"]  # [n_atoms]
+        charge = output_tensors["site_energy"]  # [n_atoms]
 
         # 保存预测的电荷
         batch_data["charge_p"] = charge
+        print("charge!!!", charge)
         
         # 库伦常数: 1/(4*pi*epsilon_0) = 14.3996 eV * Angstrom / e^2
         coulomb_const = 14.3996
