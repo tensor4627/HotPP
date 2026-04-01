@@ -22,7 +22,7 @@ class LitAtomicModule(pl.LightningModule):
         self.model = model
         self.loss_calculator = self.get_loss_calculator()
 
-        grad_prop = set(["forces", "virial", "stress", "spin_torques"])
+        grad_prop = set(["forces", "virial", "stress", "spin_torques", "projected_fm", "magnetic_forces"])
         self.required_derivatives = (
             len(grad_prop.intersection(self.p_dict["Train"]["targetProp"])) > 0
         )

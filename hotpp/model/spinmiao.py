@@ -233,7 +233,7 @@ class SpinMiaoNet(AtomicModule):
                     spin_radial_fn=spin_radial_fn.replicate(),
                     # Use factory method, so the radial_fn in each layer are different
                     max_r_way=max_r_way[i + n_layers],
-                    max_m_way=max_m_way[i],
+                    #max_m_way=max_m_way[i],
                     max_in_way=max_in_way[i + n_layers],
                     max_out_way=max_out_way[i + n_layers],
                     input_dim=hidden_nodes[i + n_layers],
