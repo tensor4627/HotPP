@@ -7,3 +7,5 @@ from .model_interface import LitAtomicModule
 from .base import MultiAtomicModule
 from .repulsion import TwoBody
 from .ground_energy import GroundEnergy
+from .long_range_coulomb import LongRangeCoulomb
+from .simple_coulomb import SimpleCoulomb
