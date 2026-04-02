@@ -460,7 +460,7 @@ def main(
     load_checkpoint=None,
     **kwargs,
 ):
-    is_rank0 = int(os.environ["RANK"]) == 0
+    is_rank0 = int(os.environ.get("RANK", "0")) == 0
 
     # Default values
     p_dict = DefaultPara

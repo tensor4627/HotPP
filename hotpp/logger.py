@@ -12,7 +12,7 @@ log_level = {
 
 
 def set_logger(name=None, level=["DEBUG", "INFO"], log_path="log.txt"):
-    is_rank0 = int(os.environ["RANK"]) == 0
+    is_rank0 = int(os.environ.get("RANK", "0")) == 0
     c_level, f_level = log_level[level[0]], log_level[level[1]]
     log = logging.getLogger(name)
     log.setLevel(logging.DEBUG)
