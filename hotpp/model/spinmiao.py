@@ -233,7 +233,7 @@ class SpinMiaoNet(AtomicModule):
                     spin_radial_fn=spin_radial_fn.replicate(),
                     # Use factory method, so the radial_fn in each layer are different
                     max_r_way=max_r_way[i + n_layers],
-                    max_m_way=max_m_way[i],
+                    #max_m_way=max_m_way[i],
                     max_in_way=max_in_way[i + n_layers],
                     max_out_way=max_out_way[i + n_layers],
                     input_dim=hidden_nodes[i + n_layers],
@@ -258,8 +258,6 @@ class SpinMiaoNet(AtomicModule):
         batch_data: Dict[str, torch.Tensor],
     ) -> Dict[str, torch.Tensor]:
         node_info, edge_info = self.get_init_info(batch_data)
-        for en_equivalent in self.en_equivalent_blocks:
-            node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
 
         mi, _, _ = find_spin(batch_data)
         node_info[0] = node_info[0] + self.spin_init(mi)
@@ -285,4 +283,8 @@ class SpinMiaoNet(AtomicModule):
         _, dij, _ = find_distances(batch_data)
         rbf = self.radial_fn(dij)
         edge_info = {0: rbf}
+
+        for en_equivalent in self.en_equivalent_blocks:
+            node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
+
         return node_info, edge_info

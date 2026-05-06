@@ -245,6 +245,8 @@ void PairMIAO::compute(int eflag, int vflag)
     batch_data.insert("idx_j", idx_j_);
     batch_data.insert("batch", batch_);
     batch_data.insert("ghost_neigh", ghost_neigh_);
+    batch_data.insert("n_dim", torch::tensor(3, option2).to(device, true));
+    batch_data.insert("n_batch", torch::tensor(1, option2).to(device, true));
 
     torch::IValue output = module.forward({batch_data, properties, false});
     results = c10::impl::toTypedDict<std::string, torch::Tensor>(output.toGenericDict());
