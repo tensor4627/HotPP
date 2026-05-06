@@ -4,7 +4,9 @@ from typing import Union, List, Tuple, Dict
 from . import *
 import numpy as np
 from ase.io import read
+import torch
 from torch.utils.data import DataLoader, BatchSampler, RandomSampler, SequentialSampler
+from torch.utils.data.distributed import DistributedSampler
 from .utils import MaxEdgeSampler, MaxNodeSampler, atoms_collate_fn, AtomsDataset
 
 
@@ -34,9 +36,9 @@ class DatasetParser:
     def get_dataset(self) -> AtomsDataset:
         return get_dataset(
             datapath=self.get_datapath(),
-            cutoff=self.p_dict['cutoff'],
-            properties=self.p_dict['Train']['targetProp'],
-            spin=self.p_dict['Model']['Spin'],
+            cutoff=self.p_dict["cutoff"],
+            properties=self.p_dict["Train"]["targetProp"],
+            spin=self.p_dict["Model"]["Spin"],
             datatype=self.data_dict["type"],
         )
 
@@ -65,16 +67,16 @@ class DatasetParser:
         log.info(
             f"Random split, train num: {self.data_dict['trainNum']}, test num: {self.data_dict['testNum']}"
         )
-        assert self.data_dict['trainNum'] + self.data_dict['testNum'] <= len(
+        assert self.data_dict["trainNum"] + self.data_dict["testNum"] <= len(
             self.dataset
         )
         idx = np.random.choice(
             len(dataset),
-            self.data_dict['trainNum'] + self.data_dict['testNum'],
+            self.data_dict["trainNum"] + self.data_dict["testNum"],
             replace=False,
         )
-        train_idx = idx[: self.data_dict['trainNum']]
-        test_idx = idx[self.data_dict['trainNum'] :]
+        train_idx = idx[: self.data_dict["trainNum"]]
+        test_idx = idx[self.data_dict["trainNum"] :]
         return dataset.subset(train_idx), dataset.subset(test_idx)
 
     def split_by_set(self, dataset: AtomsDataset) -> Tuple[AtomsDataset, AtomsDataset]:
@@ -83,19 +85,56 @@ class DatasetParser:
         )
 
     def get_dataloader(
-        self, dataset: AtomsDataset, batch: int, shuffle: bool = True
+        self,
+        dataset: AtomsDataset,
+        batch: int,
+        shuffle: bool = True,
+        drop_last: bool = False,
     ) -> DataLoader:
-        if shuffle:
-            sampler = RandomSampler(dataset)
-        else:
-            sampler = SequentialSampler(dataset)
+        # TODO Lightning bug: https://github.com/Lightning-AI/pytorch-lightning/pull/21566
+        # 问题解决后还是用这一段代码统一一点俺寻思，claude能别瞎删代码了吗我能问问吗？
+        # is_distributed = torch.distributed.is_initialized()
+        # if is_distributed:
+        #     sampler = DistributedSampler(dataset, shuffle=shuffle, drop_last=drop_last)
+        # else:
+        #     sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+        # sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+        # print(
+        #     f"rank: {os.environ['RANK']} | Sampler len: {len(sampler)} | Dataset len: {len(dataset)}"
+        # )
+        # if self.data_dict["batchType"] == "structure":
+        #     batch_sampler = BatchSampler(
+        #         sampler,
+        #         batch_size=batch,
+        #         drop_last=drop_last,
+        #     )
+        # elif self.data_dict["batchType"] == "edge":
+        #     batch_sampler = MaxEdgeSampler(sampler, batch_size=batch)
+        # elif self.data_dict["batchType"] == "node":
+        #     batch_sampler = MaxNodeSampler(sampler, batch_size=batch)
+        # dataloader = DataLoader(
+        #     dataset,
+        #     batch_sampler=batch_sampler,
+        #     collate_fn=atoms_collate_fn,
+        #     num_workers=self.data_dict["numWorkers"],
+        #     pin_memory=self.data_dict["pinMemory"],
+        # )
         if self.data_dict["batchType"] == "structure":
-            batch_sampler = BatchSampler(
-                sampler,
-                batch_size=self.data_dict["trainBatch"],
-                drop_last=False,
+            dataloader = DataLoader(
+                dataset,
+                batch_size=batch,
+                collate_fn=atoms_collate_fn,
+                shuffle=shuffle,
+                drop_last=drop_last,
+                num_workers=self.data_dict["numWorkers"],
+                pin_memory=self.data_dict["pinMemory"],
             )
-        elif self.data_dict["batchType"] == "edge":
+            return dataloader
+        sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+        print(
+            f"rank: {os.environ['RANK']} | Sampler len: {len(sampler)} | Dataset len: {len(dataset)}"
+        )
+        if self.data_dict["batchType"] == "edge":
             batch_sampler = MaxEdgeSampler(sampler, batch_size=batch)
         elif self.data_dict["batchType"] == "node":
             batch_sampler = MaxNodeSampler(sampler, batch_size=batch)
@@ -106,6 +145,7 @@ class DatasetParser:
             num_workers=self.data_dict["numWorkers"],
             pin_memory=self.data_dict["pinMemory"],
         )
+
         log.debug(f'numWorkers: {self.data_dict["numWorkers"]}')
         return dataloader
 
@@ -115,22 +155,22 @@ class ASEParser(DatasetParser):
 
     def get_datapath(self) -> Union[str, List[str], None]:
         if "name" in self.data_dict:
-            return os.path.join(self.data_dict['path'], self.data_dict['name'])
+            return os.path.join(self.data_dict["path"], self.data_dict["name"])
         return None
 
     def get_dataset(self):
         return ASEData(
             datapath=self.get_datapath(),
-            cutoff=self.p_dict['cutoff'],
-            properties=self.p_dict['Train']['targetProp'],
-            spin=self.p_dict['Model']['Spin'],
+            cutoff=self.p_dict["cutoff"],
+            properties=self.p_dict["Train"]["targetProp"],
+            spin=self.p_dict["Model"]["Spin"],
         )
 
     def split_by_set(self, dataset):
         already_in = len(dataset)
-        dataset.extend(os.path.join(self.data_dict['path'], self.data_dict['trainSet']))
+        dataset.extend(os.path.join(self.data_dict["path"], self.data_dict["trainSet"]))
         train_idx = [i for i in range(already_in, len(dataset))]
-        dataset.extend(os.path.join(self.data_dict['path'], self.data_dict['testSet']))
+        dataset.extend(os.path.join(self.data_dict["path"], self.data_dict["testSet"]))
         test_idx = [i for i in range(train_idx[-1] + 1, len(dataset))]
         return dataset.subset(train_idx), dataset.subset(test_idx)
 
@@ -141,15 +181,15 @@ class ASEDBParser(DatasetParser):
     def get_datapath(self) -> Union[str, List[str], None]:
 
         if "name" in self.data_dict:
-            return os.path.join(self.data_dict['path'], self.data_dict['name'])
+            return os.path.join(self.data_dict["path"], self.data_dict["name"])
         raise ValueError("For ase-db data, 'name' must be provided in data_dict.")
 
     def get_dataset(self):
         return ASEDBData(
             datapath=self.get_datapath(),
-            cutoff=self.p_dict['cutoff'],
-            properties=self.p_dict['Train']['targetProp'],
-            spin=self.p_dict['Model']['Spin'],
+            cutoff=self.p_dict["cutoff"],
+            properties=self.p_dict["Train"]["targetProp"],
+            spin=self.p_dict["Model"]["Spin"],
         )
 
 
@@ -160,14 +200,14 @@ class RMD17Parser(DatasetParser):
 
         if "name" in self.data_dict:
             return os.path.join(
-                self.data_dict['path'], f"rmd17_{self.data_dict['name']}.npz"
+                self.data_dict["path"], f"rmd17_{self.data_dict['name']}.npz"
             )
         raise ValueError("For ase-db data, 'name' must be provided in data_dict.")
 
     def get_dataset(self):
         return RevisedMD17(
             datapath=self.get_datapath(),
-            cutoff=self.p_dict['cutoff'],
+            cutoff=self.p_dict["cutoff"],
         )
 
 
@@ -180,7 +220,7 @@ class DeePMDParser(DatasetParser):
             if isinstance(name, str):
                 name = [name]
             return [
-                os.path.join(self.data_dict['path'], n) for n in self.data_dict['name']
+                os.path.join(self.data_dict["path"], n) for n in self.data_dict["name"]
             ]
 
         raise ValueError("For ase-db data, 'name' must be provided in data_dict.")
@@ -188,22 +228,22 @@ class DeePMDParser(DatasetParser):
     def get_dataset(self):
         return DeePMDData(
             datapath=self.get_datapath(),
-            cutoff=self.p_dict['cutoff'],
-            properties=self.p_dict['Train']['targetProp'],
-            spin=self.p_dict['Model']['Spin'],
+            cutoff=self.p_dict["cutoff"],
+            properties=self.p_dict["Train"]["targetProp"],
+            spin=self.p_dict["Model"]["Spin"],
         )
 
     def split_by_set(self, dataset):
         already_in = len(dataset)
         train_list = [
-            os.path.join(self.data_dict['path'], name)
-            for name in self.data_dict['trainSet']
+            os.path.join(self.data_dict["path"], name)
+            for name in self.data_dict["trainSet"]
         ]
         dataset.extend(datapath=train_list)
         train_idx = [i for i in range(already_in, len(dataset))]
         test_list = [
-            os.path.join(self.data_dict['path'], name)
-            for name in self.data_dict['testSet']
+            os.path.join(self.data_dict["path"], name)
+            for name in self.data_dict["testSet"]
         ]
         dataset.extend(datapath=test_list)
         test_idx = [i for i in range(train_idx[-1] + 1, len(dataset))]
@@ -215,7 +255,7 @@ class PtDataParser(DatasetParser):
 
     def get_datapath(self) -> Union[str, List[str], None]:
         if "name" in self.data_dict:
-            return os.path.join(self.data_dict['path'], self.data_dict['name'])
+            return os.path.join(self.data_dict["path"], self.data_dict["name"])
         return None
 
     def get_dataset(self):
@@ -225,8 +265,8 @@ class PtDataParser(DatasetParser):
 
     def split_by_set(self, dataset):
         already_in = len(dataset)
-        dataset.extend(os.path.join(self.data_dict['path'], self.data_dict['trainSet']))
+        dataset.extend(os.path.join(self.data_dict["path"], self.data_dict["trainSet"]))
         train_idx = [i for i in range(already_in, len(dataset))]
-        dataset.extend(os.path.join(self.data_dict['path'], self.data_dict['testSet']))
+        dataset.extend(os.path.join(self.data_dict["path"], self.data_dict["testSet"]))
         test_idx = [i for i in range(train_idx[-1] + 1, len(dataset))]
         return dataset.subset(train_idx), dataset.subset(test_idx)

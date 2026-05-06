@@ -3,6 +3,7 @@ import numpy as np
 import torch
 from torch import nn
 import pytorch_lightning as pl
+from pytorch_lightning.utilities import rank_zero_only
 from pytorch_lightning.callbacks import ModelCheckpoint, LearningRateMonitor
 import torch.nn.functional as F
 from torch.optim.swa_utils import AveragedModel
@@ -42,6 +43,7 @@ DefaultPara = {
     "seed": np.random.randint(0, 100000000),
     "device": "cuda" if torch.cuda.is_available() else "cpu",
     "precision": "float",
+    "strategy": "auto",
     "Data": {
         "path": os.getcwd(),
         "trainBatch": 32,
@@ -147,20 +149,7 @@ class LogAllLoss(pl.Callback):
     def __init__(self, properties) -> None:
         super().__init__()
         self.properties = properties
-        self.train_loss = {p: [] for p in properties}
-        self.train_loss["total"] = []
         self.title = False
-
-    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
-        if trainer.global_rank == 0:
-            loss_metrics = trainer.callback_metrics
-            self.train_loss["total"].append(
-                np.sqrt(loss_metrics["train_loss"].detach().cpu().numpy())
-            )
-            for prop in self.properties:
-                self.train_loss[prop].append(
-                    np.sqrt(loss_metrics[f"train_{prop}"].detach().cpu().numpy())
-                )
 
     def on_validation_epoch_end(self, trainer, pl_module):
         if trainer.global_rank == 0:
@@ -170,22 +159,43 @@ class LogAllLoss(pl.Callback):
                     content += f"|{prop:^21}"
                 log.info(content)
                 self.title = True
+
+            loss_metrics = trainer.callback_metrics
+
+            # 检查是否有 val_loss（sanity check 阶段可能没有）
+            if "val_loss" not in loss_metrics:
+                return
+
             epoch = trainer.current_epoch
             step = trainer.global_step
             lr = trainer.optimizers[0].param_groups[0]["lr"]
-            loss_metrics = trainer.callback_metrics
-            train_loss = np.mean(self.train_loss["total"])
+
+            # val_loss: Lightning 已自动全局聚合的 epoch 平均值
             val_loss = np.sqrt(loss_metrics["val_loss"].detach().cpu().numpy())
-            content = f"{epoch:^10}|{step:^10}|{lr:^10.2e}|{train_loss:^10.4f}/{val_loss:^10.4f}"
-            for prop in self.properties:
-                train_prop_loss = np.mean(self.train_loss[prop])
-                val_prop_loss = np.sqrt(
-                    loss_metrics[f"val_{prop}"].detach().cpu().numpy()
+
+            # train_loss: 当前 step 当前卡的值（训练开始前可能没有）
+            if "train_loss" in loss_metrics:
+                train_loss = np.sqrt(loss_metrics["train_loss"].detach().cpu().numpy())
+                content = f"{epoch:^10}|{step:^10}|{lr:^10.2e}|{train_loss:^10.4f}/{val_loss:^10.4f}"
+                for prop in self.properties:
+                    train_prop = np.sqrt(
+                        loss_metrics[f"train_{prop}"].detach().cpu().numpy()
+                    )
+                    val_prop = np.sqrt(
+                        loss_metrics[f"val_{prop}"].detach().cpu().numpy()
+                    )
+                    content += f"|{train_prop:^10.4f}/{val_prop:^10.4f}"
+            else:
+                # 训练开始前只显示 val loss
+                content = (
+                    f"{epoch:^10}|{step:^10}|{lr:^10.2e}|{'N/A':^10}/{val_loss:^10.4f}"
                 )
-                content += f"|{train_prop_loss:^10.4f}/{val_prop_loss:^10.4f}"
+                for prop in self.properties:
+                    val_prop = np.sqrt(
+                        loss_metrics[f"val_{prop}"].detach().cpu().numpy()
+                    )
+                    content += f"|{'N/A':^10}/{val_prop:^10.4f}"
             log.info(content)
-            for prop in self.train_loss:
-                self.train_loss[prop] = []
 
 
 def update_dict(d1, d2):
@@ -235,6 +245,8 @@ def get_stats(data_dict, dataset):
                 std = dataset.forces_std
             except:
                 std = 1.0
+        dataset._train_dataloader = None
+        dataset._valid_dataloader = None
 
     EnvPara.ELEMENTS = elements
     log.info(f"n_neighbor   : {n_neighbor}")
@@ -448,22 +460,28 @@ def main(
     load_checkpoint=None,
     **kwargs,
 ):
+    is_rank0 = int(os.environ.get("RANK", "0")) == 0
+
     # Default values
     p_dict = DefaultPara
     with open(input_file) as f:
         update_dict(p_dict, yaml.load(f, Loader=yaml.FullLoader))
+
+    # === rank0 专属：创建输出目录 & 写文件 ===
     p_dict["outputDir"] = os.path.join(p_dict["workDir"], output_folder)
-    if os.path.exists(p_dict["outputDir"]):
-        i = 1
-        while os.path.exists(f"{p_dict['outputDir']}{i}"):
-            i += 1
-        shutil.move(p_dict["outputDir"], f"{p_dict['outputDir']}{i}")
-        os.system(f"cp log.txt input.yaml allpara.yaml {p_dict['outputDir']}{i}")
-    os.makedirs(p_dict["outputDir"])
+    if is_rank0:
+        if os.path.exists(p_dict["outputDir"]):
+            i = 1
+            while os.path.exists(f"{p_dict['outputDir']}{i}"):
+                i += 1
+            shutil.move(p_dict["outputDir"], f"{p_dict['outputDir']}{i}")
+            os.system(f"cp log.txt input.yaml allpara.yaml {p_dict['outputDir']}{i}")
+        os.makedirs(p_dict["outputDir"])
 
-    with open("allpara.yaml", "w") as f:
-        yaml.dump(p_dict, f)
+        with open("allpara.yaml", "w") as f:
+            yaml.dump(p_dict, f)
 
+    # === 所有进程必须执行：随机种子 & 环境参数 ===
     setup_seed(p_dict["seed"])
     log.info("Using seed {}".format(p_dict["seed"]))
 
@@ -473,7 +491,7 @@ def main(
     EnvPara.SHARE_RADIAL_PARA = p_dict["Model"]["shareRadialPara"]
     if p_dict["precision"] == "double":
         EnvPara.FLOAT_PRECISION = torch.float64
-
+    # === 所有进程必须执行：数据集 & dataloader ===
     log.info(f"Preparing data...")
     dataset = LitAtomsDataset(p_dict)
     dataset.setup()
@@ -486,11 +504,12 @@ def main(
         "std": float(std),
         "mean": float(mean),
     }
-    with open("metadata.yaml", "w") as f:
-        yaml.dump(stats, f)
+    if is_rank0:
+        with open("metadata.yaml", "w") as f:
+            yaml.dump(stats, f)
     if load_model is not None and "ckpt" not in load_model:
         log.info(f"Load model from {load_model}")
-        model = torch.load(load_model)
+        model = torch.load(load_model, weights_only=False)
     else:
         ## TODO
         # mean and ground energy?
@@ -499,19 +518,17 @@ def main(
         model.register_buffer(
             "cutoff", torch.tensor(p_dict["cutoff"], dtype=torch.float64)
         )
-
     if load_model is not None and "ckpt" in load_model:
         lit_model = LitAtomicModule.load_from_checkpoint(
             load_model, model=model, p_dict=p_dict
         )
     else:
         lit_model = LitAtomicModule(model=model, p_dict=p_dict)
-
     if load_checkpoint is not None:
         ckpt = torch.load(load_checkpoint)
         p_dict["Train"]["maxEpoch"] += ckpt["epoch"]
         p_dict["Train"]["maxStep"] += ckpt["global_step"]
-
+    # === rank0 专属：logger & callbacks ===
     logger = pl.loggers.TensorBoardLogger(save_dir=p_dict["outputDir"])
     callbacks = [
         SaveModelCheckpoint(
@@ -523,8 +540,8 @@ def main(
         LearningRateMonitor(),
         LogAllLoss(p_dict["Train"]["targetProp"]),
     ]
-
     trainer = pl.Trainer(
+        strategy=p_dict["strategy"],
         logger=logger,
         callbacks=callbacks,
         default_root_dir=".",
@@ -546,11 +563,7 @@ def main(
             ckpt_path=load_checkpoint,
         )
     else:
-        trainer.fit(
-            lit_model,
-            train_dataloaders=dataset.train_dataloader(),
-            val_dataloaders=dataset.val_dataloader(),
-        )
+        trainer.fit(lit_model, datamodule=dataset)
 
 
 if __name__ == "__main__":

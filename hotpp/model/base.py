@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 from typing import List, Dict, Optional
-from ..utils import _scatter_add, expand_to, add_scaling
+from ..utils import _scatter_add, expand_to, add_scaling, find_spin
 
 
 class AtomicModule(nn.Module):
@@ -23,11 +23,26 @@ class AtomicModule(nn.Module):
             batch_data["coordinate"].requires_grad_()
         if "virial" in properties or "stress" in properties:
             required_derivatives.append("scaling")
+            """
+            batch_data["scaling"] = torch.eye(
+                batch_data["n_dim"],
+                dtype=batch_data["coordinate"].dtype,
+                device=batch_data["coordinate"].device,
+            ).repeat(batch_data["n_batch"], 1, 1)
+            """
             batch_data["scaling"].requires_grad_()
             add_scaling(batch_data)
-        if "spin_torques" in properties:
+        if "magnetic_forces" in properties or "projected_fm" in properties:
+            """
+            # 不是，到底是对单位磁矩导还是对磁矩导啊
+            """
             required_derivatives.append("spin")
             batch_data["spin"].requires_grad_()
+            find_spin(batch_data)
+        if "spin_torques" in properties:
+            find_spin(batch_data)
+            required_derivatives.append("si")
+            batch_data["si"].requires_grad_()
         output_tensors = self.calculate(batch_data)
         #######################################
         if "descriptor" in properties:
@@ -130,10 +145,17 @@ class AtomicModule(nn.Module):
                 if "stress" in properties:
                     batch_data["stress_p"] = dE_dl / batch_data["volume"][:, None, None]
             #######################################
-        if "spin_torques" in properties:
+        if "magnetic_forces" in properties or "projected_fm" in properties:
+            # dE_dS = grads[required_derivatives.index("si")]
             dE_dS = grads[required_derivatives.index("spin")]
             if dE_dS is not None:
-                batch_data["spin_torques_p"] = -dE_dS
+                batch_data["magnetic_forces_p"] = -dE_dS
+                si = batch_data["si"].detach()
+                batch_data["projected_fm_p"] = dE_dS - torch.sum(dE_dS * si, dim=1, keepdim=True) * si
+        if "spin_torques" in properties:
+            dE_ds = grads[required_derivatives.index("si")]
+            if dE_ds is not None:
+                batch_data["spin_torques_p"] = -dE_ds
         return batch_data
 
     def calculate(self):
