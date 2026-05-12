@@ -312,8 +312,8 @@ class InterpolationMethod():
             for i in range(3):
                 dim = [0, 1, 2]
                 dim.remove(i)
-                print("###############", self.shifts)
-                print(self.shifts[0])
+                # print("###############", self.shifts)
+                # print(self.shifts[0])
                 rho_mesh.index_put_(
                     (self.x_indices, self.y_indices, self.z_indices),
                     (
