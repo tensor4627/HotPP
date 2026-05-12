@@ -59,6 +59,7 @@ DefaultPara = {
         "meta": None,
     },
     "Model": {
+        "longRange": {"targetProp": [], "method": ""},
         "net": "miao",
         "shareRadialPara": False,
         "convMode": "node_j",
@@ -333,6 +334,14 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
         or ("spin_torques" in target)
     ):
         target_way["site_energy"] = 0
+
+    ##############################
+    if 'charge' in model_dict['longRange']["targetProp"]:
+        target_way["charge"] = 0
+    if 'dipole' in model_dict['longRange']["targetProp"]:
+        target_way["dipole_pme"] = 1
+    ##############################
+
     if "dipole" in target:
         target_way["dipole"] = 1
     if "polarizability" in target:
@@ -373,6 +382,7 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
             mean=mean,
             std=std,
             norm_factor=n_neighbor,
+            lr_method=model_dict["longRange"]["method"],
         ).to(p_dict["device"])
     elif model_dict["net"] == "miaomiao":
         model = MiaoMiaoNet(
@@ -442,22 +452,22 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
         module_dict["ground_energy"] = GroundEnergy(
             atomic_number=elements, ground_energy=ground_energy
         )
-    if model_dict["coulomb_test"]:
-        from ..model.simple_coulomb import SimpleCoulomb
+    # if model_dict["coulomb_test"]:
+    #     from ..model.simple_coulomb import SimpleCoulomb
 
-        module_dict["coulomb"] = SimpleCoulomb(
-            embedding_layer=emb,
-            radial_fn=radial_fn,
-            n_layers=model_dict["nLayer"],
-            max_r_way=max_r_way,
-            max_out_way=max_out_way,
-            output_dim=output_dim,
-            activate_fn=model_dict["activateFn"],
-            target_way={"site_energy": 0},
-            mean=mean,
-            std=std,
-            norm_factor=n_neighbor,
-        ).to(p_dict["device"])
+    #     module_dict["coulomb"] = SimpleCoulomb(
+    #         embedding_layer=emb,
+    #         radial_fn=radial_fn,
+    #         n_layers=model_dict["nLayer"],
+    #         max_r_way=max_r_way,
+    #         max_out_way=max_out_way,
+    #         output_dim=output_dim,
+    #         activate_fn=model_dict["activateFn"],
+    #         target_way={"site_energy": 0},
+    #         mean=mean,
+    #         std=std,
+    #         norm_factor=n_neighbor,
+    #     ).to(p_dict["device"])
     if model_dict["Repulsion"] > 0:
         assert (
             "site_energy" in target_way

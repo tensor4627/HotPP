@@ -116,11 +116,16 @@ class AtomicModule(nn.Module):
         if ("site_energy" in properties) or ("energies" in properties):
             batch_data["site_energy_p"] = site_energy
         if "energy" in properties:
-            batch_data["energy_p"] = _scatter_add(site_energy, batch_data["batch"])
+            if "energy_lr" in batch_data:
+                # print("是人吗############", batch_data.keys())
+                batch_data["energy_p"] = batch_data["energy_lr"] + _scatter_add(site_energy, batch_data["batch"])
+            else:
+                batch_data["energy_p"] = _scatter_add(site_energy, batch_data["batch"])
         if len(required_derivatives) > 0:
             grads = torch.autograd.grad(
-                [site_energy.sum()],
+                [batch_data["energy_p"].sum()],
                 [batch_data[prop] for prop in required_derivatives],
+                retain_graph=True,
                 create_graph=create_graph,
             )
         #######################################
@@ -170,9 +175,9 @@ class MultiAtomicModule(AtomicModule):
         for name, model in models.items():
             if self.target_way is None:
                 self.target_way = model.target_way
-            assert (
-                self.target_way == model.target_way
-            ), f"{name} target way {model.target_way} is different from {self.target_way}"
+            # assert (
+            #     self.target_way == model.target_way
+            # ), f"{name} target way {model.target_way} is different from {self.target_way}"
         self.models = nn.ModuleDict(models)
 
     def calculate(
@@ -187,6 +192,14 @@ class MultiAtomicModule(AtomicModule):
             output_tensors["site_energy"] = torch.zeros(
                 (n_atoms), dtype=batch_data["coordinate"].dtype, device=device
             )
+
+        #######################################
+        if 'charge' in self.target_way:
+            output_tensors['charge'] = torch.zeros((n_atoms), dtype=batch_data['coordinate'].dtype, device=device)
+        if 'dipole_pme' in self.target_way:
+            output_tensors['dipole_pme'] = torch.zeros((n_atoms, n_dim), dtype=batch_data['coordinate'].dtype, device=device)
+        #######################################
+
         if "direct_forces" in self.target_way:
             output_tensors["direct_forces"] = torch.zeros(
                 (n_atoms, n_dim), dtype=batch_data["coordinate"].dtype, device=device
@@ -241,6 +254,8 @@ class MultiAtomicModule(AtomicModule):
         for name, model in self.models.items():
             output_tensors_ = model.calculate(batch_data)
             for target in self.target_way:
+                if target in ['charge', 'dipole_pme'] and 'ground_energy' in name:
+                    continue
                 output_tensors[target] += output_tensors_[target]
             if "node_info" in output_tensors_:
                 output_tensors["node_info"] = torch.cat(

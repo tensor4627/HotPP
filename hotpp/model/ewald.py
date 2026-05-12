@@ -1,20 +1,21 @@
 import torch
+import torch.nn as nn
 
-
-class Ewald:
+class Ewald(nn.Module):
     def __init__(
         self,
         dl=2.0,
         sigma=1.0,
         exponent=1,
         compute_field=False,
-        remove_self_interaction=False,
-        norm_factor=1.0,
+        self_interaction=False,
+        norm_factor=90.0474,
     ):
+        super().__init__()
         self.dl = dl
         self.exponent = exponent
         self.compute_field = compute_field
-        self.remove_self_interaction = remove_self_interaction
+        self.self_interaction = self_interaction
         self.sigma = sigma
         self.twopi = 2 * torch.pi
         self.twopi_sq = self.twopi**2
@@ -27,7 +28,6 @@ class Ewald:
         # when using a norm_factor = 1, all "charges" are scaled by sqrt(90.0474)
         # the external field is then scaled by sqrt(90.0474) = 9.48933
         self.k_sq_max = (self.twopi / self.dl) ** 2
-        self.remove_self_interaction = remove_self_interaction
         self.exponent = exponent
 
     def compute_potential_realspace(self, batch_data, q):
@@ -109,7 +109,7 @@ class Ewald:
         pot = torch.stack([datas[i]["pot"] for i in range(len(datas))], dim=0)
         return pot.squeeze()
 
-    def compute_potential_triclinic(self, batch_data):
+    def forward(self, batch_data):
         datas = []
         split = [0] + list(torch.cumsum(batch_data["n_atoms"], dim=0))
 
@@ -163,14 +163,8 @@ class Ewald:
                 q_i = batch_data["charge_p"][split[i] : split[i + 1]].unsqueeze(
                     -1
                 )  # [n_node, 1]
-                if self.remove_self_interaction:
+                if self.self_interaction:
                     pot -= torch.sum(q_i**2) / (self.sigma * (2 * torch.pi) ** 1.5)
-                    print(
-                        torch.sum(q_i**2)
-                        / (self.sigma * (2 * torch.pi) ** 1.5)
-                        * self.norm_factor
-                        * self.twopi
-                    )
             else:
                 q_i = 0
             # print(q_i.shape, exp_ikr.shape)
@@ -178,18 +172,11 @@ class Ewald:
             if "dipole_pme_p" in batch_data:
                 p_i = batch_data["dipole_pme_p"][split[i] : split[i + 1]]  # [n_node, 3]
                 S_kp = torch.sum((torch.matmul(p_i, kvec.T)) * exp_ikr, dim=0)  # [M]
-                if self.remove_self_interaction:
+                if self.self_interaction:
                     pot -= (
                         torch.sum(p_i * p_i)
                         / (3 * self.sigma**2)
                         / (self.sigma * (2 * torch.pi) ** 1.5)
-                    )
-                    print(
-                        torch.sum(p_i * p_i)
-                        / (3 * self.sigma**2)
-                        / (self.sigma * (2 * torch.pi) ** 1.5)
-                        * self.norm_factor
-                        * self.twopi
                     )
             else:
                 p_i = 0
@@ -219,10 +206,10 @@ class Ewald:
             volume = torch.det(cell_i)
             pot += (factors * kfac * torch.abs(S_k) ** 2).sum() / volume
             # Compute electric field if needed
-            q_field = torch.zeros_like(q_i, dtype=r_raw.dtype, device=device)
-            if self.compute_field:
-                sk_field = 2 * kfac * torch.conj(S_k)
-                q_field = (factors * torch.real(exp_ikr * sk_field)).sum(dim=1) / volume
+            # q_field = torch.zeros_like(q_i, dtype=r_raw.dtype, device=device)
+            # if self.compute_field:
+            #     sk_field = 2 * kfac * torch.conj(S_k)
+            #     q_field = (factors * torch.real(exp_ikr * sk_field)).sum(dim=1) / volume
 
             # Remove self-interaction if applicable
             # if self.remove_self_interaction and self.exponent == 1:
@@ -230,7 +217,8 @@ class Ewald:
             #     print(torch.sum(q_i**2) / (self.sigma * (2 * torch.pi)**1.5))
             #     q_field -= q_i * (2 / (self.sigma * (2 * torch.pi)**1.5))
             data["pot"] = pot * self.norm_factor
-            data["q_field"] = q_field.unsqueeze(1) * self.norm_factor
+            # data["q_field"] = q_field.unsqueeze(1) * self.norm_factor
             datas.append(data)
         pot = torch.stack([datas[i]["pot"] for i in range(len(datas))], dim=0)
+        # pot = torch.cat([(datas[i]["pot"] / batch_data["n_atoms"][i]).repeat(batch_data["n_atoms"][i]) for i in range(len(datas))], dim=0)
         return pot.squeeze()

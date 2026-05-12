@@ -5,7 +5,8 @@ import pytorch_lightning as pl
 import torch
 import torch.nn.functional as F
 import logging
-
+import numpy as np
+from collections import defaultdict
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +69,173 @@ class LitAtomicModule(pl.LightningModule):
 
     def validation_step(self, batch, batch_idx):
         torch.set_grad_enabled(self.required_derivatives)
-        self.model(batch, self.p_dict["Train"]["targetProp"], create_graph=False)
+        # if 'charge' in self.p_dict['Model']['longRange']:
+        #     batch_data = self.model(batch, self.p_dict["Train"]['targetProp'], create_graph=False)
+        #     atomic_number = batch_data['atomic_number'].detach().cpu().numpy()
+        #     charge = batch_data['charge_p'].detach().cpu().numpy()
+        #     charge_dict = defaultdict(list)
+        #     for z, q in zip(atomic_number, charge):
+        #         charge_dict[str(z)].append(q)
+        #     with open(f'validation_outputs_charge.txt', 'a') as f:
+        #         f.write(f'epoch: {self.current_epoch}|')
+        #         f.write(f'step: {self.trainer.global_step}|')
+        #         f.write(f'batch:{batch_idx}\n')
+        #         for i in charge_dict:
+        #             charge_dict[i] = np.array(charge_dict[i])
+        #             if len(charge_dict[i])>=20:
+        #                 charge_dict[i] = np.random.choice(charge_dict[i], size=20, replace=False)
+        #             f.write(f'{i}: {charge_dict[i]}\n')
+        #     siteenergy = batch_data['site_energy_p'].detch().cpu().numpy()
+        #     siteenergy_dict = defaultdict(list)
+        #     for z, e in zip(atomic_number, siteenergy):
+        #         siteenergy_dict[str(z)].append(e)
+        #     with open(f'validation_outputs_siteenergy.txt', 'a') as f:
+        #         f.write(f'epoch: {self.current_epoch}|')
+        #         f.write(f'step: {self.trainer.global_step}|')
+        #         f.write(f'batch:{batch_idx}\n')
+        #         for i in siteenergy_dict:
+        #             siteenergy_dict[i] = np.array(siteenergy_dict[i])
+        #             # if len(charge_dict[i])>=20:
+        #             # charge_dict[i] = np.random.choice(charge_dict[i], size=20, replace=False)
+        #             f.write(f'{i}: {siteenergy_dict[i]}\n')
+        # else:
+        batch_data = self.model(batch, self.p_dict["Train"]["targetProp"], create_graph=False)
+        if "energ_lr" in batch_data:
+            from .ewald import Ewald
+            from .pme import DifferentiablePME
+            from .pme_kspace import DifferentiablePMEKSpace
+            from .pme_realgrad import DifferentiablePMERealGrad
+
+            alpha = 1.0 / ((2.0 ** 0.5) * 1.0)
+            methods = {
+                "ewald": Ewald(
+                    dl=1.0,
+                    sigma=1.0,
+                    exponent=1,
+                    compute_field=False,
+                    self_interaction=True,
+                    norm_factor = 1.0,
+                ),
+                "pme": DifferentiablePME(
+                    grid_space=0.28,
+                    alpha=alpha,
+                    interpolation_order=7,
+                    norm_factor = 1.0 / (2 * torch.pi),
+                    self_interaction=True,
+                ),
+                "pme_kspace": DifferentiablePMEKSpace(
+                    grid_space=0.28,
+                    alpha=alpha,
+                    interpolation_order=7,
+                    self_interaction=True,
+                    norm_factor = 1.0 / (2 * torch.pi),
+                ),
+                "pme_realgrad": DifferentiablePMERealGrad(
+                    grid_space=0.28,
+                    alpha=alpha,
+                    interpolation_order=7,
+                    self_interaction=True,
+                    norm_factor = 1.0 / (2 * torch.pi),
+                ),
+            }
+            coord_ref = batch_data["coordinate"]
+            methods = {
+                name: mod.to(device=coord_ref.device, dtype=coord_ref.dtype)
+                for name, mod in methods.items()
+            }
+
+            n_atom = coord_ref.shape[0]
+            pick = sorted(set([0, min(1, n_atom - 1), min(2, n_atom - 1), n_atom - 1]))
+            charge_fix = batch_data["charge_p"].detach() if "charge_p" in batch_data else None
+            dipole_fix = (
+                batch_data["dipole_pme_p"].detach() if "dipole_pme_p" in batch_data else None
+            )
+            cell_fix = batch_data["cell"].detach()
+            n_atoms_fix = batch_data["n_atoms"].detach()
+            energy_short = (batch_data["energy_p"] - batch_data["energy_lr"]).detach().to(coord_ref.dtype)
+            force_total_ref = batch_data.get("forces_p")
+            if force_total_ref is not None:
+                force_total_ref = force_total_ref.detach().to(coord_ref.dtype)
+
+            eval_cache = {}
+            for name, mod in methods.items():
+                coord = coord_ref.detach().clone().requires_grad_(True)
+                eval_batch = {
+                    "coordinate": coord,
+                    "cell": cell_fix,
+                    "n_atoms": n_atoms_fix,
+                }
+                if charge_fix is not None:
+                    eval_batch["charge_p"] = charge_fix.to(coord.dtype)
+                if dipole_fix is not None:
+                    eval_batch["dipole_pme_p"] = dipole_fix.to(coord.dtype)
+
+                energy_lr = mod(eval_batch).to(coord.dtype)
+                grad_lr = torch.autograd.grad(
+                    energy_lr.sum(),
+                    coord,
+                    retain_graph=True,
+                    create_graph=True,
+                    allow_unused=True,
+                )[0]
+                force_lr = -grad_lr if grad_lr is not None else torch.zeros_like(coord)
+                eval_cache[name] = {
+                    "energy_lr": energy_lr.detach(),
+                    "force_lr": force_lr.detach(),
+                }
+
+            ref_name = None
+            lr_method_cfg = self.p_dict.get("Model", {}).get("longRange", {}).get("method", [])
+            if isinstance(lr_method_cfg, str):
+                lr_method_cfg = [lr_method_cfg]
+            for candidate in ["ewald", "pme", "pme_kspace", "pme_realgrad"]:
+                if candidate in eval_cache and any(candidate in str(m) for m in lr_method_cfg):
+                    ref_name = candidate
+                    break
+            if ref_name is None:
+                energy_lr_ref = batch_data["energy_lr"].detach().to(coord_ref.dtype).reshape(-1)
+                ref_name = min(
+                    eval_cache.keys(),
+                    key=lambda k: torch.mean(
+                        torch.abs(eval_cache[k]["energy_lr"].reshape(-1) - energy_lr_ref)
+                    ).item(),
+                )
+            force_lr_ref = eval_cache[ref_name]["force_lr"]
+
+            with open("energylr_forece.txt", "a", encoding="utf-8") as f:
+                f.write("=" * 150 + "\n")
+                f.write(
+                    f"epoch={self.current_epoch} | step={self.trainer.global_step} | batch={batch_idx} | ref_method={ref_name}\n"
+                )
+                f.write(f"selected_atom_idx={pick}\n")
+                for name in ["ewald", "pme", "pme_kspace", "pme_realgrad"]:
+                    if name not in eval_cache:
+                        continue
+                    energy_lr = eval_cache[name]["energy_lr"].reshape(-1)
+                    force_lr = eval_cache[name]["force_lr"]
+                    energy_total = (energy_short + eval_cache[name]["energy_lr"]).reshape(-1)
+                    if force_total_ref is not None:
+                        force_total = force_total_ref + (force_lr - force_lr_ref)
+                    else:
+                        force_total = force_lr
+
+                    f.write("-" * 150 + "\n")
+                    f.write(f"[METHOD] {name}\n")
+                    f.write("Structure energies:\n")
+                    f.write("sid | E_lr | E_total\n")
+                    for sid in range(energy_lr.numel()):
+                        f.write(
+                            f"{sid:3d} | {float(energy_lr[sid].cpu()): .10e} | {float(energy_total[sid].cpu()): .10e}\n"
+                        )
+                    f.write("Selected atom forces (Fx, Fy, Fz):\n")
+                    f.write("atom | Fx_lr | Fy_lr | Fz_lr | Fx_total | Fy_total | Fz_total\n")
+                    for atom_idx in pick:
+                        fx_lr, fy_lr, fz_lr = force_lr[atom_idx].detach().cpu().tolist()
+                        fx_t, fy_t, fz_t = force_total[atom_idx].detach().cpu().tolist()
+                        f.write(
+                            f"{atom_idx:4d} | {fx_lr: .10e} | {fy_lr: .10e} | {fz_lr: .10e} | "
+                            f"{fx_t: .10e} | {fy_t: .10e} | {fz_t: .10e}\n"
+                        )
         loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
         # 验证：全局聚合所有卡的结果（必须 sync_dist）
         self.log(
