@@ -117,7 +117,6 @@ class AtomicModule(nn.Module):
             batch_data["site_energy_p"] = site_energy
         if "energy" in properties:
             if "energy_lr" in batch_data:
-                # print("是人吗############", batch_data.keys())
                 batch_data["energy_p"] = batch_data["energy_lr"] + _scatter_add(site_energy, batch_data["batch"])
             else:
                 batch_data["energy_p"] = _scatter_add(site_energy, batch_data["batch"])

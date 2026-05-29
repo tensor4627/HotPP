@@ -1,0 +1,49 @@
+cutoff: 5.0
+seed: 52614
+device: 'cuda'
+Data:
+  type: ase
+  path: ../../..
+  trainBatch: 4
+  testBatch: 3
+  trainSet: data/train.xyz 
+  testSet: data/val.xyz
+  numWorkers: 8
+  pinMemory: True
+Model:
+  longRange: {targetProp: ['charge'], method: "pme"}
+  coulomb_test: False
+  eleMode: node_i
+  nLayer: 5
+  activateFn: silu
+  nEmbedding: 32
+  nHidden: 32
+  maxRWay: 2
+  maxOutWay: 2
+  CutoffLayer:
+    type: poly
+    p: 5
+  RadialLayer:
+    type: besselMLP
+    nBasis: 8
+    nHidden: [32, 32]
+    activateFn: silu
+Train:
+  warmupSteps: 50
+  allowMissing: False
+  targetProp: ["energy", "forces"] 
+  weight: [1, 1]
+  maxEpoch: 2000
+  maxStep: 100000000
+  logInterval: 1
+  evalEpochInterval: 1
+  evalStepInterval: 1.0
+  Optimizer: 
+    type: AdamW
+    amsGrad: True
+    weightDecay: !!float 0
+    learningRate: !!float 1e-3
+  LrScheduler:
+    type: reduceOnPlateau
+    lrFactor: 0.9
+    patience: 500

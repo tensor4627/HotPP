@@ -21,8 +21,6 @@ from ..layer.equivalent import (
 from ..utils import EnvPara, find_distances, _scatter_add, res_add, TensorAggregateOP
 from .ewald import Ewald
 from .pme import *
-from .pme_kspace import DifferentiablePMEKSpace
-from .pme_realgrad import DifferentiablePMERealGrad
 
 class UpdateNodeBlock(nn.Module):
     def __init__(
@@ -238,10 +236,6 @@ class MiaoNet(AtomicModule):
                 )
         elif "pme" in lr_method:
             self.lr_model = DifferentiablePME(grid_space=0.28, alpha=1/(torch.sqrt(torch.tensor([2]))*1.1069526756106463), interpolation_order=7, self_interaction=True, norm_factor = 1.0 / (2 * torch.pi))
-        elif "pme_kspace" in lr_method:
-            self.lr_model = DifferentiablePMEKSpace(grid_space=0.28, alpha=1/(torch.sqrt(torch.tensor([2]))*1.1069526756106463), interpolation_order=7, self_interaction=True, norm_factor = 1.0 / (2 * torch.pi))
-        elif "pme_realgrad" in lr_method:
-            self.lr_model = DifferentiablePMERealGrad(grid_space=0.28, alpha=1/(torch.sqrt(torch.tensor([2]))*1.1069526756106463), interpolation_order=7, self_interaction=True, norm_factor = 1.0 / (2 * torch.pi))
 
     def calculate(
         self,

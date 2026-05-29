@@ -67,11 +67,7 @@ class AtomsDataset(Dataset, abc.ABC):
         if "forces" in properties:
             if "forces" not in atoms.info:
                 try:
-<<<<<<< HEAD
                     atoms.info["forces"] = atoms.get_forces(apply_constraint=False)
-=======
-                    atoms.info["forces"] = atoms.get_forces()
->>>>>>> 183967a6915174d88ddab8d8fea33f481fbfc9be
                 except:
                     pass
 

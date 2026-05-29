@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 
+
 class Ewald(nn.Module):
     def __init__(
         self,
@@ -17,208 +18,122 @@ class Ewald(nn.Module):
         self.compute_field = compute_field
         self.self_interaction = self_interaction
         self.sigma = sigma
-        self.twopi = 2 * torch.pi
+        self.twopi = 2.0 * torch.pi
         self.twopi_sq = self.twopi**2
         self.sigma_sq_half = self.sigma**2 / 2.0
-        # 1/2\epsilon_0, where \epsilon_0 is the vacuum permittivity
-        # \epsilon_0 = 5.55263*10^{-3} e^2 eV^{-1} A^{-1}
-        # self.norm_factor = 90.0474
         self.norm_factor = norm_factor
-
-        # when using a norm_factor = 1, all "charges" are scaled by sqrt(90.0474)
-        # the external field is then scaled by sqrt(90.0474) = 9.48933
         self.k_sq_max = (self.twopi / self.dl) ** 2
-        self.exponent = exponent
 
-    def compute_potential_realspace(self, batch_data, q):
-        datas = []
-        split = [0] + list(torch.cumsum(batch_data["n_atoms"], dim=0))
-        batch_data = {"coordinate": batch_data["coordinate"]}
-        for i in range(len(split) - 1):
-            r_raw = batch_data["coordinate"][split[i] : split[i + 1]]
-            q_i = q[split[i] : split[i + 1]]
-            data = {
-                "pot": torch.zeros(
-                    1,
-                    dtype=batch_data["coordinate"].dtype,
-                    device=batch_data["coordinate"].device,
-                ),
-                "q_field": torch.zeros_like(q_i, dtype=q.dtype, device=q.device),
-            }
-            # Compute pairwise distances (norm of vector differences)
-            r_ij = r_raw.unsqueeze(0) - r_raw.unsqueeze(1)
-            r_ij_norm = torch.norm(r_ij, dim=-1)
-            # print(r_ij_norm)
 
-            # Error function scaling for long-range interactions
-            convergence_func_ij = torch.special.erf(r_ij_norm / self.sigma / (2.0**0.5))
-            # print(convergence_func_ij)
+    @staticmethod
+    def _atom_offsets(n_atoms):
+        counts = [int(value) for value in n_atoms.detach().cpu().tolist()]
+        offsets = [0]
+        for count in counts:
+            offsets.append(offsets[-1] + count)
+        return offsets
 
-            # Compute inverse distance safely
-            # [n_node, n_node]
-            # r_p_ij = torch.where(r_ij_norm > 1e-3, 1.0 / r_ij_norm, 0.0) # this causes gradient issues
-            epsilon = 1e-6
-            r_p_ij = 1.0 / (r_ij_norm + epsilon)
+    def _reciprocal_basis(self, cell):
+        """Rows are reciprocal lattice vectors for the given real-space cell."""
+        if cell.is_cuda:
+            inverse_cell = torch.linalg.inv_ex(cell)[0]
+        else:
+            inverse_cell = torch.linalg.inv(cell)
+        return 2.0 * torch.pi * inverse_cell.T
 
-            if q_i.dim() == 1:
-                # [n_node, n_q]
-                q_i = q_i.unsqueeze(1)
+    def _integer_wave_grid(self, cell, device):
+        """Integer reciprocal indices covering the spherical Ewald cutoff."""
+        axis_lengths = torch.linalg.norm(cell, dim=1)
+        index_limits = [max(1, int(length.item() / self.dl)) for length in axis_lengths]
+        index_axes = [
+            torch.arange(-limit, limit + 1, device=device)
+            for limit in index_limits
+        ]
+        return torch.stack(torch.meshgrid(*index_axes, indexing="ij"), dim=-1).reshape(-1, 3)
 
-            # Compute potential energy
-            n_node, n_q = q_i.shape
-            # Use broadcasting to set diagonal elements to 0
-            # mask = torch.ones(n_node, n_node, n_q, dtype=torch.int64, device=q.device)
-            # diag_indices = torch.arange(n_node)
-            # mask[diag_indices, diag_indices, :] = 0
-            # [1, n_node, n_q] * [n_node, 1, n_q] * [n_node, n_node, 1] * [n_node, n_node, 1]
-            pot_i = (
-                torch.sum(
-                    q_i.unsqueeze(0)
-                    * q_i.unsqueeze(1)
-                    * r_p_ij.unsqueeze(2)
-                    * convergence_func_ij.unsqueeze(2)
-                ).view(-1)
-                / self.twopi
-                / 2.0
+    def _reciprocal_half_shell(self, cell, positions):
+        """Return one representative from each +/- k pair and its degeneracy."""
+        reciprocal_basis = self._reciprocal_basis(cell)
+        integer_indices = self._integer_wave_grid(cell, positions.device).to(reciprocal_basis.dtype)
+        wave_vectors = (integer_indices @ reciprocal_basis).to(device=positions.device, dtype=positions.dtype)
+        integer_indices = integer_indices.to(device=positions.device)
+
+        wave_sq = torch.sum(wave_vectors * wave_vectors, dim=1)
+        cutoff_mask = (wave_sq > 0.0) & (wave_sq <= self.k_sq_max)
+        wave_vectors = wave_vectors[cutoff_mask]
+        wave_sq = wave_sq[cutoff_mask]
+        integer_indices = integer_indices[cutoff_mask]
+
+        nonzero_flags = (integer_indices != 0).to(torch.int64)
+        first_nonzero_axis = torch.argmax(nonzero_flags, dim=1)
+        leading_index = torch.gather(integer_indices, 1, first_nonzero_axis.unsqueeze(1)).squeeze(1)
+        half_shell_mask = leading_index > 0
+
+        wave_vectors = wave_vectors[half_shell_mask]
+        wave_sq = wave_sq[half_shell_mask]
+        pair_degeneracy = torch.full_like(wave_sq, 2.0)
+        return wave_vectors, wave_sq, pair_degeneracy
+
+    def _screened_reciprocal_kernel(self, wave_sq):
+        if self.exponent != 1:
+            raise ValueError("Only exponent=1 is currently implemented for reciprocal Ewald.")
+        return torch.exp(-self.sigma_sq_half * wave_sq) / wave_sq
+
+    def _compute_charge_structure(self, batch_data, atom_slice, phase):
+        if "charge_p" not in batch_data:
+            return phase.new_zeros(phase.shape[1]), phase.real.new_zeros(())
+
+        charges = batch_data["charge_p"][atom_slice].unsqueeze(-1)
+        structure = torch.sum(charges * phase, dim=0)
+        self_energy = phase.real.new_zeros(())
+        if self.self_interaction:
+            self_energy = -torch.sum(charges * charges) / (self.sigma * (2.0 * torch.pi) ** 1.5)
+        return structure, self_energy
+
+    def _compute_dipole_structure(self, batch_data, atom_slice, wave_vectors, phase):
+        if "dipole_pme_p" not in batch_data:
+            return phase.new_zeros(phase.shape[1]), phase.real.new_zeros(())
+
+        dipoles = batch_data["dipole_pme_p"][atom_slice]
+        dipole_projection = dipoles @ wave_vectors.T
+        structure = 1j * torch.sum(dipole_projection * phase, dim=0)
+        self_energy = phase.real.new_zeros(())
+        if self.self_interaction:
+            self_energy = (
+                -torch.sum(dipoles * dipoles)
+                / (3.0 * self.sigma**2)
+                / (self.sigma * (2.0 * torch.pi) ** 1.5)
             )
+        return structure, self_energy
 
-            q_field_i = torch.zeros_like(
-                q_i, dtype=q_i.dtype, device=q_i.device
-            )  # Field due to q
-            # Compute field if requested
-            if self.compute_field:
-                # [n_node, 1 , n_q] * [n_node, n_node, 1] * [n_node, n_node, 1]
-                q_field_i = (
-                    torch.sum(
-                        q_i.unsqueeze(1)
-                        * r_p_ij.unsqueeze(2)
-                        * convergence_func_ij.unsqueeze(2),
-                        dim=0,
-                    )
-                    / self.twopi
-                )
+    def _multipole_structure_factor(self, batch_data, atom_slice, positions, wave_vectors):
+        phase = torch.exp(1j * (positions @ wave_vectors.T))
+        charge_part, charge_self = self._compute_charge_structure(batch_data, atom_slice, phase)
+        dipole_part, dipole_self = self._compute_dipole_structure(batch_data, atom_slice, wave_vectors, phase)
+        structure = charge_part + dipole_part
+        self_energy = charge_self + dipole_self
+        return structure, self_energy
 
-            # because this realspace sum already removed self-interaction, we need to add it back if needed
-            if self.remove_self_interaction == False and self.exponent == 1:
-                pot_i += torch.sum(q_i**2) / (self.sigma * self.twopi ** (3.0 / 2.0))
-                q_field_i += q_i / (self.sigma * self.twopi ** (3.0 / 2.0)) * 2.0
-
-            data["pot"] = pot_i * self.norm_factor
-            data["q_field"] = q_field_i * self.norm_factor
-            datas.append(data)
-        pot = torch.stack([datas[i]["pot"] for i in range(len(datas))], dim=0)
-        return pot.squeeze()
+    def _reciprocal_energy_for_structure(self, batch_data, atom_slice, cell, positions):
+        wave_vectors, wave_sq, pair_degeneracy = self._reciprocal_half_shell(cell, positions)
+        structure, self_energy = self._multipole_structure_factor(
+            batch_data, atom_slice, positions, wave_vectors
+        )
+        reciprocal_kernel = self._screened_reciprocal_kernel(wave_sq)
+        reciprocal_energy = (
+            pair_degeneracy * reciprocal_kernel * torch.abs(structure) ** 2
+        ).sum() / torch.det(cell)
+        return reciprocal_energy + self_energy
 
     def forward(self, batch_data):
-        datas = []
-        split = [0] + list(torch.cumsum(batch_data["n_atoms"], dim=0))
+        atom_offsets = self._atom_offsets(batch_data["n_atoms"])
+        energies = []
 
-        for i in range(len(split) - 1):
-            r_raw = batch_data["coordinate"][split[i] : split[i + 1]]
+        for structure_index in range(len(atom_offsets) - 1):
+            atom_slice = slice(atom_offsets[structure_index], atom_offsets[structure_index + 1])
+            positions = batch_data["coordinate"][atom_slice]
+            cell = batch_data["cell"][structure_index].squeeze()
+            energy = self._reciprocal_energy_for_structure(batch_data, atom_slice, cell, positions)
+            energies.append(energy * self.norm_factor)
 
-            data = {}
-            cell_i = batch_data["cell"][i].squeeze()
-            device = r_raw.device
-            cell_inv = torch.linalg.inv(cell_i)
-            G = (
-                2 * torch.pi * cell_inv.T
-            )  # Reciprocal lattice vectors [3,3], G = 2π(M^{-1}).T
-            pot = 0
-            # max Nk for each axis
-            norms = torch.norm(cell_i, dim=1)
-            Nk = [max(1, int(n.item() / self.dl)) for n in norms]
-            n1 = torch.arange(-Nk[0], Nk[0] + 1, device=device)
-            n2 = torch.arange(-Nk[1], Nk[1] + 1, device=device)
-            n3 = torch.arange(-Nk[2], Nk[2] + 1, device=device)
-
-            # Create nvec grid and compute k vectors
-            nvec = torch.stack(
-                torch.meshgrid(n1, n2, n3, indexing="ij"), dim=-1
-            ).reshape(-1, 3)
-            nvec = nvec.to(G.dtype)
-            # kvec = G @ nvec
-            kvec = (nvec @ G).to(device)  # [N_total, 3]
-
-            # Apply k-space cutoff and filter
-            k_sq = torch.sum(kvec**2, dim=1)
-            mask = (k_sq > 0) & (k_sq <= self.k_sq_max)
-            kvec = kvec[mask]  # [M, 3]
-            k_sq = k_sq[mask]  # [M]
-            nvec = nvec[mask]  # [M, 3]
-
-            # Determine symmetry factors (handle hemisphere to avoid double-counting)
-            # Include nvec if first non-zero component is positive
-            non_zero = (nvec != 0).to(torch.int)
-            first_non_zero = torch.argmax(non_zero, dim=1)
-            sign = torch.gather(nvec, 1, first_non_zero.unsqueeze(1)).squeeze()
-            hemisphere_mask = (sign > 0) | ((nvec == 0).all(dim=1))
-            kvec = kvec[hemisphere_mask]
-            k_sq = k_sq[hemisphere_mask]
-            factors = torch.where((nvec[hemisphere_mask] == 0).all(dim=1), 1.0, 2.0)
-
-            # Compute structure factor S(k), Σq*e^(ikr)
-            k_dot_r = torch.matmul(r_raw, kvec.T)  # [n, M]
-            exp_ikr = torch.exp(1j * k_dot_r)
-            if "charge_p" in batch_data:
-                q_i = batch_data["charge_p"][split[i] : split[i + 1]].unsqueeze(
-                    -1
-                )  # [n_node, 1]
-                if self.self_interaction:
-                    pot -= torch.sum(q_i**2) / (self.sigma * (2 * torch.pi) ** 1.5)
-            else:
-                q_i = 0
-            # print(q_i.shape, exp_ikr.shape)
-            S_kq = torch.sum((q_i) * exp_ikr, dim=0)  # [M]
-            if "dipole_pme_p" in batch_data:
-                p_i = batch_data["dipole_pme_p"][split[i] : split[i + 1]]  # [n_node, 3]
-                S_kp = torch.sum((torch.matmul(p_i, kvec.T)) * exp_ikr, dim=0)  # [M]
-                if self.self_interaction:
-                    pot -= (
-                        torch.sum(p_i * p_i)
-                        / (3 * self.sigma**2)
-                        / (self.sigma * (2 * torch.pi) ** 1.5)
-                    )
-            else:
-                p_i = 0
-                S_kp = 0
-
-            S_k = S_kq + 1j * S_kp
-
-            # Compute kfac,  exp(-σ^2/2 k^2) / k^2 for exponent = 1
-            if self.exponent == 1:
-                kfac = torch.exp(-self.sigma_sq_half * k_sq) / k_sq
-            # elif self.exponent == 6:
-            #     b_sq = k_sq * self.sigma_sq_half
-            #     b = torch.sqrt(b_sq)
-            #     kfac = -1.0 * k_sq**(3/2) * (
-            #         torch.sqrt(torch.tensor(torch.pi)) * torch.special.erfc(b) +
-            #         (1/(2*b**3) - 1/b) * torch.exp(-b_sq)
-            #     )
-            # elif self.exponent == "all":
-            #     b_sq = k_sq * self.sigma_sq_half
-            #     b = torch.sqrt(b_sq)
-            #     kfac = -1.0 * k_sq**(3/2) * (
-            #         torch.sqrt(torch.tensor(torch.pi)) * torch.special.erfc(b) +
-            #         (1/(2*b**3) - 1/b) * torch.exp(-b_sq)
-            #     ) + torch.exp(-self.sigma_sq_half * k_sq) / k_sq
-
-            # Compute potential, (2π/volume)* sum(factors * kfac * |S(k)|^2)
-            volume = torch.det(cell_i)
-            pot += (factors * kfac * torch.abs(S_k) ** 2).sum() / volume
-            # Compute electric field if needed
-            # q_field = torch.zeros_like(q_i, dtype=r_raw.dtype, device=device)
-            # if self.compute_field:
-            #     sk_field = 2 * kfac * torch.conj(S_k)
-            #     q_field = (factors * torch.real(exp_ikr * sk_field)).sum(dim=1) / volume
-
-            # Remove self-interaction if applicable
-            # if self.remove_self_interaction and self.exponent == 1:
-            #     pot -= torch.sum(q_i**2) / (self.sigma * (2 * torch.pi)**1.5)
-            #     print(torch.sum(q_i**2) / (self.sigma * (2 * torch.pi)**1.5))
-            #     q_field -= q_i * (2 / (self.sigma * (2 * torch.pi)**1.5))
-            data["pot"] = pot * self.norm_factor
-            # data["q_field"] = q_field.unsqueeze(1) * self.norm_factor
-            datas.append(data)
-        pot = torch.stack([datas[i]["pot"] for i in range(len(datas))], dim=0)
-        # pot = torch.cat([(datas[i]["pot"] / batch_data["n_atoms"][i]).repeat(batch_data["n_atoms"][i]) for i in range(len(datas))], dim=0)
-        return pot.squeeze()
+        return torch.stack(energies, dim=0).squeeze()
