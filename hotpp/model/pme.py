@@ -1,3 +1,14 @@
+"""Particle-mesh Ewald (PME) utilities.
+
+The PME interpolation formulas are based on:
+    Essmann et al., J. Chem. Phys. 109, 7678-7693 (1998).
+    https://doi.org/10.1063/1.477414
+
+This implementation was developed with reference to the open-source torch-pme
+project, with extensions for the requirements of multipole:
+    https://github.com/lab-cosmo/torch-pme/
+"""
+
 import torch
 import torch.fft
 from typing import Optional, Sequence, Tuple
@@ -91,6 +102,7 @@ class InterpolationMethod():
         raise ValueError("Only `method` `PME` are allowed")
 
     def _compute_1d_weights_PME(self, x: torch.Tensor, derivative_order: int) -> torch.Tensor:
+        """Compute PME interpolation weights following Essmann et al. (1998)."""
 
         if isinstance(derivative_order, bool):
             derivative_order = 1 if derivative_order else 0

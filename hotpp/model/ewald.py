@@ -1,3 +1,8 @@
+# This implementation references the CACE repository associated with the
+# "Latent Ewald summation for machine learning of long-range interactions" paper, 
+# with extensions for the requirements of multipole:
+# https://github.com/BingqingCheng/cace
+
 import torch
 import torch.nn as nn
 
