@@ -7,6 +7,8 @@ The PME interpolation formulas are based on:
 This implementation was developed with reference to the open-source torch-pme
 project, with extensions for the requirements of multipole:
     https://github.com/lab-cosmo/torch-pme/
+Copyright (c) 2024, torch-pme developers
+Licensed under the BSD 3-Clause License. See THIRD_PARTY_NOTICES.md.
 """
 
 import torch
