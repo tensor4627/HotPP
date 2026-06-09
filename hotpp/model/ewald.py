@@ -23,9 +23,6 @@ class Ewald(nn.Module):
         self.compute_field = compute_field
         self.self_interaction = self_interaction
         self.sigma = sigma
-        self.twopi = 2.0 * torch.pi
-        self.twopi_sq = self.twopi**2
-        self.sigma_sq_half = self.sigma**2 / 2.0
         self.norm_factor = norm_factor
         self.k_sq_max = (self.twopi / self.dl) ** 2
 
