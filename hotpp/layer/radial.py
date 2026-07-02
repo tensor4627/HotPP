@@ -2,10 +2,17 @@ import torch
 import numpy as np
 from .base import RadialLayer, CutoffLayer
 from torch import nn
-from typing import List, Callable, Optional
+from typing import Dict, List, Optional, Sequence, Union
 
 
-__all__ = ["ChebyshevPoly", "SpinChebyshevPoly", "BesselPoly", "MLPPoly", "BehlerG2"]
+__all__ = [
+    "ChebyshevPoly",
+    "SpinChebyshevPoly",
+    "ElementSpinChebyshevPoly",
+    "BesselPoly",
+    "MLPPoly",
+    "BehlerG2",
+]
 
 
 class ChebyshevPoly(RadialLayer):
@@ -152,7 +159,92 @@ class SpinChebyshevPoly(RadialLayer):
         return out
 
     def replicate(self):
-        return self.__class__(spin_max=self.spin_max, n_max=self.n_max)
+        return self.__class__(
+            spin_max=self.spin_max, spin_min=self.spin_min, n_max=self.n_max
+        )
+
+
+class ElementSpinChebyshevPoly(RadialLayer):
+    def __init__(
+        self,
+        spin_max: Union[Dict[Union[int, str], float], Sequence[float]],
+        elements: Optional[Sequence[int]] = None,
+        spin_min: Union[float, Dict[Union[int, str], float], Sequence[float]] = 0.001,
+        n_max: int = 8,
+    ) -> None:
+        super().__init__(n_channel=n_max - 1)
+        self.n_max = n_max
+        self.elements = self._resolve_elements(spin_max, elements)
+        max_by_element = self._resolve_element_values(spin_max, self.elements)
+        min_by_element = self._resolve_element_values(spin_min, self.elements)
+
+        max_atomic_number = max(self.elements)
+        spin_max_by_z = torch.ones(max_atomic_number + 1, dtype=torch.float32)
+        spin_min_by_z = torch.ones(max_atomic_number + 1, dtype=torch.float32) * 0.001
+        for z in self.elements:
+            spin_max_by_z[z] = max_by_element[z]
+            spin_min_by_z[z] = min_by_element[z]
+        self.register_buffer("spin_max_by_z", spin_max_by_z)
+        self.register_buffer("spin_min_by_z", spin_min_by_z)
+
+        n = torch.arange(1, self.n_max)
+        self.register_buffer("n", n)
+
+    @staticmethod
+    def _resolve_elements(
+        values: Union[Dict[Union[int, str], float], Sequence[float]],
+        elements: Optional[Sequence[int]],
+    ) -> List[int]:
+        if elements is not None:
+            return [int(z) for z in elements]
+        if isinstance(values, dict):
+            return sorted(int(z) for z in values.keys())
+        raise ValueError("elements must be provided when spin_max is a sequence")
+
+    @staticmethod
+    def _resolve_element_values(
+        values: Union[float, Dict[Union[int, str], float], Sequence[float]],
+        elements: Sequence[int],
+    ) -> Dict[int, float]:
+        if isinstance(values, dict):
+            out = {int(z): float(v) for z, v in values.items()}
+            missing = [z for z in elements if z not in out]
+            if missing:
+                raise ValueError(f"Missing spin radial values for elements: {missing}")
+            return {z: out[z] for z in elements}
+        if isinstance(values, (list, tuple)):
+            if len(values) != len(elements):
+                raise ValueError(
+                    "Element-ordered spin radial values must match elements length"
+                )
+            return {z: float(v) for z, v in zip(elements, values)}
+        return {z: float(values) for z in elements}
+
+    def forward(
+        self,
+        distances: torch.Tensor,
+        batch_data: Optional[Dict[str, torch.Tensor]] = None,
+    ) -> torch.Tensor:
+        if batch_data is None or "atomic_number" not in batch_data:
+            raise ValueError(
+                "ElementSpinChebyshevPoly requires batch_data['atomic_number']"
+            )
+        atomic_number = batch_data["atomic_number"].long()
+        d = distances.unsqueeze(-1)
+        spin_max = self.spin_max_by_z[atomic_number].unsqueeze(-1)
+        spin_min = self.spin_min_by_z[atomic_number].unsqueeze(-1)
+        x = 1 - 2 * (d.clamp(min=spin_min, max=spin_max) / spin_max) ** 2
+        return (1 - torch.cos(torch.arccos(x) * self.n)) * 0.5
+
+    def replicate(self):
+        spin_max = {z: float(self.spin_max_by_z[z].detach().cpu()) for z in self.elements}
+        spin_min = {z: float(self.spin_min_by_z[z].detach().cpu()) for z in self.elements}
+        return self.__class__(
+            spin_max=spin_max,
+            elements=self.elements,
+            spin_min=spin_min,
+            n_max=self.n_max,
+        )
 
 
 class BehlerG2(RadialLayer):

@@ -58,6 +58,7 @@ class RadialLayer(nn.Module):
     def forward(
         self,
         distances: torch.Tensor,
+        batch_data: Optional[Dict[str, torch.Tensor]] = None,
     ) -> torch.Tensor:
         d = distances.unsqueeze(-1)
         if self.cutoff_fn is None:

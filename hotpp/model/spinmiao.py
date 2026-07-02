@@ -99,7 +99,7 @@ class SpinConvLayer(nn.Module):
         _, dij, _ = find_distances(batch_data)
         rbf_ij = self.radial_fn(dij)
         mi, si, sij = find_spin(batch_data)
-        spin_rbf_i = self.spin_radial_fn(mi)
+        spin_rbf_i = self.spin_radial_fn(mi, batch_data)
         node = torch.jit.annotate(Dict[int, torch.Tensor], {})
         for in_way in range(self.max_in_way + 1):
             node[in_way] = node_info[in_way][idx_j]
@@ -248,9 +248,13 @@ class SpinMiaoNet(AtomicModule):
             target_way=target_way,
             activate_fn=activate_fn,
         )
-        self.spin_init = nn.Sequential(
-            spin_radial_fn,
-            nn.Linear(spin_radial_fn.n_channel, hidden_nodes[n_layers], bias=False),
+        self.spin_init = nn.ModuleList(
+            [
+                spin_radial_fn,
+                nn.Linear(
+                    spin_radial_fn.n_channel, hidden_nodes[n_layers], bias=False
+                ),
+            ]
         )
 
     def calculate(
@@ -260,7 +264,9 @@ class SpinMiaoNet(AtomicModule):
         node_info, edge_info = self.get_init_info(batch_data)
 
         mi, _, _ = find_spin(batch_data)
-        node_info[0] = node_info[0] + self.spin_init(mi)
+        node_info[0] = node_info[0] + self.spin_init[1](
+            self.spin_init[0](mi, batch_data)
+        )
 
         for en_equivalent in self.en_equivalent_spin_blocks:
             node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)

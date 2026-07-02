@@ -321,6 +321,19 @@ def get_radial(p_dict, cutoff_fn):
         return radial_fn
 
 
+def get_spin_radial(p_dict, elements):
+    spin_max = p_dict["maxSpin"]
+    spin_min = p_dict.get("minSpin", 0.001)
+    if isinstance(spin_max, (dict, list, tuple)):
+        return ElementSpinChebyshevPoly(
+            spin_max=spin_max,
+            elements=elements,
+            spin_min=spin_min,
+            n_max=12,
+        )
+    return SpinChebyshevPoly(spin_max=spin_max, spin_min=spin_min, n_max=12)
+
+
 def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
     model_dict = p_dict["Model"]
     target = p_dict["Train"]["targetProp"]
@@ -399,7 +412,7 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
             model_dict["nHidden"], model_dict["nLayer"] + model_dict["nSpinLayer"]
         )
         max_m_way = expand_para(model_dict["maxMWay"], model_dict["nSpinLayer"])
-        spin_radial_fn = SpinChebyshevPoly(spin_max=p_dict["maxSpin"], n_max=12)
+        spin_radial_fn = get_spin_radial(p_dict, elements)
         if model_dict["soc"]:
             model = SOCSpinMiaoNet(
                 embedding_layer=emb,

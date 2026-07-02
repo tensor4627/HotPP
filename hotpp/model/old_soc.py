@@ -234,7 +234,7 @@ class SOCSpinConvLayer(nn.Module):
         _, dij, _ = find_distances(batch_data)
         rbf_ij = self.radial_fn(dij)
         mi, _, _ = find_spin(batch_data)
-        spin_rbf_i = self.spin_radial_fn(mi)
+        spin_rbf_i = self.spin_radial_fn(mi, batch_data)
 
         spin_i = torch.jit.annotate(Dict[int, torch.Tensor], {})
         spin_j = torch.jit.annotate(Dict[int, torch.Tensor], {})
@@ -401,9 +401,13 @@ class SOCSpinMiaoNet(AtomicModule):
             target_way=target_way,
             activate_fn=activate_fn,
         )
-        self.spin_init = nn.Sequential(
-            spin_radial_fn,
-            nn.Linear(spin_radial_fn.n_channel, hidden_nodes[n_layers], bias=False),
+        self.spin_init = nn.ModuleList(
+            [
+                spin_radial_fn,
+                nn.Linear(
+                    spin_radial_fn.n_channel, hidden_nodes[n_layers], bias=False
+                ),
+            ]
         )
 
     def calculate(
@@ -415,7 +419,9 @@ class SOCSpinMiaoNet(AtomicModule):
             node_info_, edge_info_ = en_equivalent(node_info_, edge_info_, batch_data)
 
         mi, _, _ = find_spin(batch_data)
-        node_info_[0] = node_info_[0] + self.spin_init(mi)
+        node_info_[0] = node_info_[0] + self.spin_init[1](
+            self.spin_init[0](mi, batch_data)
+        )
 
         PARITY_TO_LABEL = ["oo", "oe", "eo", "ee"]
         node_info = torch.jit.annotate(PARITY_TENSOR, {})
