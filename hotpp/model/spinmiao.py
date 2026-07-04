@@ -35,10 +35,13 @@ class SpinConvLayer(nn.Module):
         max_in_way: int = 2,
         max_r_way: int = 2,
         max_out_way: int = 2,
+        include_p0: bool = False,
     ) -> None:
         super().__init__()
         self.radial_fn = radial_fn
         self.n_cheb = 3
+        self.include_p0 = include_p0
+        self.n_spin_basis = self.n_cheb + int(include_p0)
         self.sij_basis_fn = ChebyshevPoly(r_max=1.0, r_min=-1.0, n_max=self.n_cheb)
         self.spin_radial_fn = spin_radial_fn
         self.rbf_mixing_list = nn.ModuleList(
@@ -46,7 +49,7 @@ class SpinConvLayer(nn.Module):
                 ElementLinear(
                     EnvPara.ELEMENTS,
                     radial_fn.n_channel,
-                    output_dim * self.n_cheb,
+                    output_dim * self.n_spin_basis,
                     bias=False,
                 )
                 for r_way in range(max_r_way + 1)
@@ -57,7 +60,7 @@ class SpinConvLayer(nn.Module):
                 ElementLinear(
                     EnvPara.ELEMENTS,
                     spin_radial_fn.n_channel,
-                    output_dim * self.n_cheb,
+                    output_dim * self.n_spin_basis,
                     bias=False,
                 )
                 for m_way in range(max_r_way + 1)
@@ -67,7 +70,7 @@ class SpinConvLayer(nn.Module):
             input_dim=input_dim, max_way=max_in_way, output_dim=output_dim
         )
         self.V = SelfInteractionLayer(
-            input_dim=self.n_cheb * output_dim,
+            input_dim=self.n_spin_basis * output_dim,
             max_way=max_r_way,
             output_dim=output_dim,
             bias=False,
@@ -105,7 +108,13 @@ class SpinConvLayer(nn.Module):
             node[in_way] = node_info[in_way][idx_j]
         node = self.U(node)
 
+        include_p0 = getattr(self, "include_p0", False)
+        n_spin_basis = getattr(self, "n_spin_basis", self.n_cheb)
         spin_basis = self.sij_basis_fn(sij)  # [n_edge, n_cheb]
+        if include_p0:
+            spin_basis = torch.cat(
+                [torch.ones_like(sij).unsqueeze(-1), spin_basis], dim=-1
+            )
         r = torch.jit.annotate(Dict[int, torch.Tensor], {})
         for way, (rbf_mixing, spin_rbf_mixing) in enumerate(
             zip(self.rbf_mixing_list, self.spin_rbf_mixing_list)
@@ -114,12 +123,60 @@ class SpinConvLayer(nn.Module):
             hehe = (
                 rbf_mixing(rbf_ij, batch_data) * sb[idx_i] * sb[idx_j]
             )  # f(rij)g(mi)g(mj)  [n_edge, n_channel]
-            xixi = hehe.view(n_edge, self.n_cheb, -1) * spin_basis.unsqueeze(-1)
+            xixi = hehe.view(n_edge, n_spin_basis, -1) * spin_basis.unsqueeze(-1)
             r[way] = find_moment(batch_data, way).unsqueeze(1) * expand_to(
                 xixi.view(n_edge, -1), n_dim=way + 2
             )
         r = self.V(r)
         return self.node_sr_product(node, r)
+
+
+class SpinSelfHead(nn.Module):
+    def __init__(
+        self,
+        spin_dim: int,
+        node_dim: int,
+        hidden_dims: List[int],
+        use_node_info: bool = True,
+        activate_fn: str = "silu",
+        zero_init: bool = True,
+    ) -> None:
+        super().__init__()
+        self.use_node_info = use_node_info
+        if activate_fn == "silu":
+            self.activate = nn.SiLU()
+        elif activate_fn == "relu":
+            self.activate = nn.ReLU()
+        else:
+            raise ValueError(f"Unsupported spin self head activation: {activate_fn}")
+
+        input_dim = spin_dim + (node_dim if use_node_info else 0)
+        dims = [input_dim] + hidden_dims + [node_dim]
+        self.layers = nn.ModuleList(
+            [
+                ElementLinear(EnvPara.ELEMENTS, n_in, n_out)
+                for n_in, n_out in zip(dims[:-1], dims[1:])
+            ]
+        )
+        if zero_init:
+            for param in self.layers[-1].parameters():
+                param.data.zero_()
+
+    def forward(
+        self,
+        spin_features: torch.Tensor,
+        node_scalar: torch.Tensor,
+        batch_data: Dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        if self.use_node_info:
+            output = torch.cat([node_scalar, spin_features], dim=-1)
+        else:
+            output = spin_features
+        for i, layer in enumerate(self.layers):
+            output = layer(output, batch_data)
+            if i < len(self.layers) - 1:
+                output = self.activate(output)
+        return output
 
 
 class SpinMiaoBlock(nn.Module):
@@ -134,6 +191,7 @@ class SpinMiaoBlock(nn.Module):
         output_dim: int,
         norm_factor: float = 1.0,
         activate_fn: str = "silu",
+        include_p0: bool = False,
     ) -> None:
         super().__init__()
 
@@ -145,6 +203,7 @@ class SpinMiaoBlock(nn.Module):
             max_in_way=max_in_way,
             max_out_way=max_out_way,
             max_r_way=max_r_way,
+            include_p0=include_p0,
         )
         self.self_interact = SelfInteractionLayer(
             input_dim=input_dim, max_way=max_out_way, output_dim=output_dim
@@ -197,6 +256,8 @@ class SpinMiaoNet(AtomicModule):
         mean: float = 0.0,
         std: float = 1.0,
         norm_factor: float = 1.0,
+        include_p0: bool = False,
+        spin_self_head: Optional[Dict] = None,
     ):
         super().__init__()
 
@@ -239,6 +300,7 @@ class SpinMiaoNet(AtomicModule):
                     input_dim=hidden_nodes[i + n_layers],
                     output_dim=hidden_nodes[i + n_layers + 1],
                     norm_factor=norm_factor,
+                    include_p0=include_p0,
                 )
                 for i in range(n_spin_layers)
             ]
@@ -256,6 +318,16 @@ class SpinMiaoNet(AtomicModule):
                 ),
             ]
         )
+        self.spin_self_head = None
+        if spin_self_head is not None and spin_self_head.get("enable", False):
+            self.spin_self_head = SpinSelfHead(
+                spin_dim=spin_radial_fn.n_channel,
+                node_dim=hidden_nodes[n_layers],
+                hidden_dims=spin_self_head.get("nHidden", []),
+                use_node_info=spin_self_head.get("useNodeInfo", True),
+                activate_fn=activate_fn,
+                zero_init=spin_self_head.get("zeroInit", True),
+            )
 
     def calculate(
         self,
@@ -264,9 +336,13 @@ class SpinMiaoNet(AtomicModule):
         node_info, edge_info = self.get_init_info(batch_data)
 
         mi, _, _ = find_spin(batch_data)
-        node_info[0] = node_info[0] + self.spin_init[1](
-            self.spin_init[0](mi, batch_data)
-        )
+        spin_features = self.spin_init[0](mi, batch_data)
+        node_info[0] = node_info[0] + self.spin_init[1](spin_features)
+        spin_self_head = getattr(self, "spin_self_head", None)
+        if spin_self_head is not None:
+            node_info[0] = node_info[0] + spin_self_head(
+                spin_features, node_info[0], batch_data
+            )
 
         for en_equivalent in self.en_equivalent_spin_blocks:
             node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
