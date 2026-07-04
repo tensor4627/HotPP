@@ -8,7 +8,9 @@ from typing import Dict, List, Optional, Sequence, Union
 __all__ = [
     "ChebyshevPoly",
     "SpinChebyshevPoly",
+    "LinearSpinChebyshevPoly",
     "ElementSpinChebyshevPoly",
+    "ElementLinearSpinChebyshevPoly",
     "BesselPoly",
     "MLPPoly",
     "BehlerG2",
@@ -164,6 +166,46 @@ class SpinChebyshevPoly(RadialLayer):
         )
 
 
+class LinearSpinChebyshevPoly(RadialLayer):
+    def __init__(
+        self,
+        spin_max: float,
+        spin_min: float = 0.0,
+        n_max: int = 8,
+    ) -> None:
+        super().__init__(n_channel=n_max - 1)
+        self.spin_max = spin_max
+        self.spin_min = spin_min
+        self.n_max = n_max
+
+    @staticmethod
+    def _chebyshev_basis(x: torch.Tensor, n_max: int) -> torch.Tensor:
+        basis = []
+        t_prev = torch.ones_like(x)
+        t_curr = x
+        for n in range(1, n_max):
+            if n == 1:
+                t_n = t_curr
+            else:
+                t_n = 2 * x * t_curr - t_prev
+                t_prev, t_curr = t_curr, t_n
+            basis.append((1 - t_n) * 0.5)
+        return torch.cat(basis, dim=-1)
+
+    def radial(
+        self,
+        d: torch.Tensor,
+    ) -> torch.Tensor:
+        r = d.clamp(min=self.spin_min, max=self.spin_max) / self.spin_max
+        x = 1 - 2 * r
+        return self._chebyshev_basis(x, self.n_max)
+
+    def replicate(self):
+        return self.__class__(
+            spin_max=self.spin_max, spin_min=self.spin_min, n_max=self.n_max
+        )
+
+
 class ElementSpinChebyshevPoly(RadialLayer):
     def __init__(
         self,
@@ -245,6 +287,25 @@ class ElementSpinChebyshevPoly(RadialLayer):
             spin_min=spin_min,
             n_max=self.n_max,
         )
+
+
+class ElementLinearSpinChebyshevPoly(ElementSpinChebyshevPoly):
+    def forward(
+        self,
+        distances: torch.Tensor,
+        batch_data: Optional[Dict[str, torch.Tensor]] = None,
+    ) -> torch.Tensor:
+        if batch_data is None or "atomic_number" not in batch_data:
+            raise ValueError(
+                "ElementLinearSpinChebyshevPoly requires batch_data['atomic_number']"
+            )
+        atomic_number = batch_data["atomic_number"].long()
+        d = distances.unsqueeze(-1)
+        spin_max = self.spin_max_by_z[atomic_number].unsqueeze(-1)
+        spin_min = self.spin_min_by_z[atomic_number].unsqueeze(-1)
+        r = d.clamp(min=spin_min, max=spin_max) / spin_max
+        x = 1 - 2 * r
+        return LinearSpinChebyshevPoly._chebyshev_basis(x, self.n_max)
 
 
 class BehlerG2(RadialLayer):

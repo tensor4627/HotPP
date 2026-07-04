@@ -222,16 +222,20 @@ def get_stats(data_dict, dataset):
         else:
             n_neighbor = float(dataset.n_neighbor_mean)
 
+        dataset_elements = dataset.all_elements
         if isinstance(data_dict["elements"], list):
             elements = data_dict["elements"]
         else:
-            elements = dataset.all_elements
+            elements = dataset_elements
 
         if type(data_dict["groundEnergy"]) is float:
             ground_energy = [data_dict["groundEnergy"]] * len(elements)
+        elif isinstance(data_dict["groundEnergy"], list):
+            ground_energy = data_dict["groundEnergy"]
         else:
             try:
-                ground_energy = dataset.ground_energy
+                ground_by_element = dict(zip(dataset_elements, dataset.ground_energy))
+                ground_energy = [ground_by_element[e] for e in elements]
             except:
                 ground_energy = [0.0] * len(elements)
         if type(data_dict["mean"]) is float:
@@ -324,7 +328,28 @@ def get_radial(p_dict, cutoff_fn):
 def get_spin_radial(p_dict, elements):
     spin_max = p_dict["maxSpin"]
     spin_min = p_dict.get("minSpin", 0.001)
-    if isinstance(spin_max, (dict, list, tuple)):
+    spin_radial_dict = p_dict.get(
+        "SpinRadialLayer", p_dict.get("Model", {}).get("SpinRadialLayer", {})
+    )
+    spin_radial_type = spin_radial_dict.get("type", "chebyshev")
+    if spin_radial_type in ["linear", "linearChebyshev"]:
+        if isinstance(spin_max, (dict, list, tuple)) or isinstance(
+            spin_min, (dict, list, tuple)
+        ):
+            return ElementLinearSpinChebyshevPoly(
+                spin_max=spin_max,
+                elements=elements,
+                spin_min=spin_min,
+                n_max=12,
+            )
+        return LinearSpinChebyshevPoly(
+            spin_max=spin_max, spin_min=spin_min, n_max=12
+        )
+    if spin_radial_type not in ["chebyshev", "quadraticChebyshev"]:
+        raise ValueError(f"Unsupported spin radial type: {spin_radial_type}")
+    if isinstance(spin_max, (dict, list, tuple)) or isinstance(
+        spin_min, (dict, list, tuple)
+    ):
         return ElementSpinChebyshevPoly(
             spin_max=spin_max,
             elements=elements,
