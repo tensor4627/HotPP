@@ -191,3 +191,36 @@ def test_deepmd_parser_allows_an_explicitly_empty_train_set(tmp_path):
     train_dataset, test_dataset = parser.split_by_set(parser.get_dataset())
     assert len(train_dataset) == 0
     assert len(test_dataset) == 2
+
+
+FE_DEEPSPIN_LCAO_FE32 = (
+    Path(__file__).resolve().parents[1]
+    / "test"
+    / "spin"
+    / "Fe-DeepSpin"
+    / "lcao-datasets"
+    / "Fe32"
+)
+
+
+@pytest.mark.skipif(
+    not FE_DEEPSPIN_LCAO_FE32.exists(),
+    reason="local Fe DeePSPIN dataset is not installed",
+)
+def test_real_fe_deepspin_frame_can_be_loaded():
+    dataset = DeePMDData(
+        datapath=FE_DEEPSPIN_LCAO_FE32,
+        properties=["energy", "forces", "virial", "magnetic_forces"],
+        spin=True,
+        cutoff=5.0,
+    )
+
+    assert len(dataset) == 99
+    data = dataset[0]
+    assert data["atomic_number"].shape == (32,)
+    assert data["spin"].shape == (32, 3)
+    assert data["forces_t"].shape == (32, 3)
+    assert data["magnetic_forces_t"].shape == (32, 3)
+    assert data["virial_t"].shape == (1, 3, 3)
+    assert np.isfinite(data["spin"].numpy()).all()
+    assert np.isfinite(data["magnetic_forces_t"].numpy()).all()
