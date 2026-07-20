@@ -183,6 +183,19 @@ def parse_args():
         "--num_workers", type=int, default=4, help="num workder"
     )
     parser_transform.add_argument("--spin", action="store_true", help="has spin")
+    parser_transform.add_argument(
+        "--ground-energy",
+        type=float,
+        default=None,
+        help="per-atom ground energy subtracted before serialization",
+    )
+    parser_transform.add_argument(
+        "-o",
+        "--output",
+        type=str,
+        default=None,
+        help="output PT file",
+    )
 
     parsed_args = parser.parse_args()
     if parsed_args.command is None:

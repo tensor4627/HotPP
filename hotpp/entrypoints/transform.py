@@ -25,6 +25,8 @@ def main(
     spin=False,
     batchsize=32,
     num_workers=4,
+    ground_energy=None,
+    output=None,
     **kwargs,
 ):
     if indices is not None:
@@ -60,8 +62,13 @@ def main(
         key: torch.cumsum(torch.tensor(number_list[key], dtype=torch.long), dim=0)
         for key in number_list
     }
-    meta_data = {"cutoff": cutoff, "n_data": len(dataset)}
-    torch.save((collated_data, collated_number, meta_data), f"{datapath}-{'-'.join(properties)}-{cutoff}.pt")
+    meta_data = {
+        "cutoff": cutoff,
+        "n_data": len(dataset),
+        "ground_energy": ground_energy,
+    }
+    output_path = output or f"{datapath}-{'-'.join(properties)}-{cutoff}.pt"
+    torch.save((collated_data, collated_number, meta_data), output_path)
 
 
 if __name__ == "__main__":
