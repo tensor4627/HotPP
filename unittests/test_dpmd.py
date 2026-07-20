@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from hotpp.data.dpmd import DeePMDData, expand_path, read_dpdata
+from hotpp.data.parser import DeePMDParser
 
 
 def _write_dpmd_system(
@@ -129,3 +130,64 @@ def test_frame_count_mismatch_identifies_the_bad_file(tmp_path):
     np.save(system / "set.000" / "force_mag.npy", np.zeros((1, 6)))
     with pytest.raises(ValueError, match=r"force_mag\.npy.*expected 2, got 1"):
         read_dpdata(system, properties=["magnetic_forces"])
+
+
+def _parser_config(root, **data_overrides):
+    data = {"type": "dpmd", "path": str(root)}
+    data.update(data_overrides)
+    return {
+        "cutoff": 3.0,
+        "Data": data,
+        "Model": {"Spin": True},
+        "Train": {"targetProp": ["energy", "magnetic_forces"]},
+    }
+
+
+def test_extend_appends_frames_loaded_from_datapath(tmp_path):
+    first = _write_dpmd_system(tmp_path / "first", include_spin=True)
+    second = _write_dpmd_system(tmp_path / "second", include_spin=True)
+    dataset = DeePMDData(
+        datapath=first,
+        properties=["energy", "magnetic_forces"],
+        spin=True,
+        cutoff=3.0,
+    )
+
+    dataset.extend(datapath=str(second))
+    assert len(dataset) == 4
+    assert dataset[2]["spin"].shape == (2, 3)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("one", ["one"]), (["one", "two"], ["one", "two"])],
+)
+def test_deepmd_parser_accepts_string_or_list_name(tmp_path, name, expected):
+    parser = DeePMDParser(_parser_config(tmp_path, name=name))
+    assert parser.get_datapath() == [str(tmp_path / item) for item in expected]
+
+
+def test_deepmd_parser_can_start_empty_for_train_test_sets(tmp_path):
+    train = _write_dpmd_system(tmp_path / "train", include_spin=True)
+    test = _write_dpmd_system(tmp_path / "test", include_spin=True)
+    parser = DeePMDParser(
+        _parser_config(tmp_path, trainSet=[train.name], testSet=[test.name])
+    )
+
+    dataset = parser.get_dataset()
+    train_dataset, test_dataset = parser.split_by_set(dataset)
+
+    assert len(train_dataset) == 2
+    assert len(test_dataset) == 2
+    assert train_dataset.indices == [0, 1]
+    assert test_dataset.indices == [2, 3]
+
+
+def test_deepmd_parser_allows_an_explicitly_empty_train_set(tmp_path):
+    test = _write_dpmd_system(tmp_path / "test", include_spin=True)
+    parser = DeePMDParser(
+        _parser_config(tmp_path, trainSet=[], testSet=[test.name])
+    )
+    train_dataset, test_dataset = parser.split_by_set(parser.get_dataset())
+    assert len(train_dataset) == 0
+    assert len(test_dataset) == 2

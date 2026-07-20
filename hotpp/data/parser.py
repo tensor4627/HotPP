@@ -214,16 +214,14 @@ class RMD17Parser(DatasetParser):
 @register_dataparser("dpmd")
 class DeePMDParser(DatasetParser):
 
-    def get_datapath(self) -> Union[str, List[str], None]:
-
-        if "name" in self.data_dict:
-            if isinstance(name, str):
-                name = [name]
-            return [
-                os.path.join(self.data_dict["path"], n) for n in self.data_dict["name"]
-            ]
-
-        raise ValueError("For ase-db data, 'name' must be provided in data_dict.")
+    def get_datapath(self) -> List[str]:
+        name = self.data_dict.get("name")
+        if name is None:
+            return []
+        names = [name] if isinstance(name, (str, os.PathLike)) else list(name)
+        return [
+            os.path.join(self.data_dict["path"], os.fspath(item)) for item in names
+        ]
 
     def get_dataset(self):
         return DeePMDData(
@@ -234,20 +232,26 @@ class DeePMDParser(DatasetParser):
         )
 
     def split_by_set(self, dataset):
-        already_in = len(dataset)
+        train_start = len(dataset)
         train_list = [
             os.path.join(self.data_dict["path"], name)
             for name in self.data_dict["trainSet"]
         ]
         dataset.extend(datapath=train_list)
-        train_idx = [i for i in range(already_in, len(dataset))]
+        train_stop = len(dataset)
+
+        test_start = train_stop
         test_list = [
             os.path.join(self.data_dict["path"], name)
             for name in self.data_dict["testSet"]
         ]
         dataset.extend(datapath=test_list)
-        test_idx = [i for i in range(train_idx[-1] + 1, len(dataset))]
-        return dataset.subset(train_idx), dataset.subset(test_idx)
+        test_stop = len(dataset)
+
+        return (
+            dataset.subset(list(range(train_start, train_stop))),
+            dataset.subset(list(range(test_start, test_stop))),
+        )
 
 
 @register_dataparser("pt")

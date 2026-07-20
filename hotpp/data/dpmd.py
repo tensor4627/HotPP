@@ -179,6 +179,13 @@ class DeePMDData(AtomsDataset):
         if frames is not None:
             self.frames.extend(frames)
         if datapath is not None:
-            frames = []
+            loaded_frames = []
             for path in expand_path(datapath):
-                frames.extend(read_dpdata(path, self.properties))
+                loaded_frames.extend(
+                    read_dpdata(
+                        path,
+                        properties=self.properties,
+                        spin=self.spin,
+                    )
+                )
+            self.frames.extend(loaded_frames)
