@@ -229,6 +229,7 @@ class DeePMDParser(DatasetParser):
             cutoff=self.p_dict["cutoff"],
             properties=self.p_dict["Train"]["targetProp"],
             spin=self.p_dict["Model"]["Spin"],
+            energy_reference=self.data_dict.get("energyReference"),
         )
 
     def split_by_set(self, dataset):

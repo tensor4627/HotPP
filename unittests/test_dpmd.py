@@ -167,6 +167,32 @@ def test_deepmd_parser_accepts_string_or_list_name(tmp_path, name, expected):
     assert parser.get_datapath() == [str(tmp_path / item) for item in expected]
 
 
+def test_deepmd_parser_shifts_energy_by_per_atom_reference(tmp_path):
+    system = _write_dpmd_system(
+        tmp_path / "system",
+        set_markers=(("set.000", -10.0),),
+        natoms=2,
+        include_spin=True,
+    )
+    parser = DeePMDParser(
+        _parser_config(
+            tmp_path,
+            name=system.name,
+            energyReference=-4.0,
+        )
+    )
+
+    dataset = parser.get_dataset()
+
+    # E' = E - N_atoms * E_ref = -10 - 2 * (-4) = -2 eV。
+    np.testing.assert_allclose(dataset[0]["energy_t"].numpy(), [-2.0])
+    # reader 的平移不能修改原始 DeePMD 文件。
+    np.testing.assert_allclose(
+        np.load(system / "set.000" / "energy.npy"),
+        np.full((2, 1), -10.0),
+    )
+
+
 def test_deepmd_parser_can_start_empty_for_train_test_sets(tmp_path):
     train = _write_dpmd_system(tmp_path / "train", include_spin=True)
     test = _write_dpmd_system(tmp_path / "test", include_spin=True)

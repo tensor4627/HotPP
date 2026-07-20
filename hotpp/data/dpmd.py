@@ -60,6 +60,7 @@ def read_dpdata(
     path: str,
     properties: Optional[List[str]] = None,
     spin: bool = False,
+    energy_reference: Optional[float] = None,
 ):
     if properties is None:
         properties = ["energy", "forces"]
@@ -120,6 +121,8 @@ def read_dpdata(
                 )
                 for prop, array in property_arrays.items()
             }
+            if energy_reference is not None and "energy" in info:
+                info["energy"] = info["energy"] - natoms * energy_reference
             if spin_array is not None:
                 info["spin"] = _reshape_frame(
                     spin_array,
@@ -142,6 +145,7 @@ class DeePMDData(AtomsDataset):
         indices: Optional[List[int]] = None,
         properties: Optional[List[str]] = None,
         spin: bool = False,
+        energy_reference: Optional[float] = None,
         cutoff: float = 4.0,
         *args,
         **kwargs,
@@ -151,10 +155,16 @@ class DeePMDData(AtomsDataset):
             ["energy", "forces"] if properties is None else list(properties)
         )
         self.spin = spin
+        self.energy_reference = energy_reference
         frames = []
         for path in expand_path(datapath):
             frames.extend(
-                read_dpdata(path, properties=self.properties, spin=self.spin)
+                read_dpdata(
+                    path,
+                    properties=self.properties,
+                    spin=self.spin,
+                    energy_reference=self.energy_reference,
+                )
             )
         self.frames = frames
 
@@ -186,6 +196,7 @@ class DeePMDData(AtomsDataset):
                         path,
                         properties=self.properties,
                         spin=self.spin,
+                        energy_reference=self.energy_reference,
                     )
                 )
             self.frames.extend(loaded_frames)
