@@ -7,7 +7,7 @@ from ase import Atoms
 from ase.db import connect
 from ase.io import write
 
-from hotpp.data import get_dataset
+from hotpp.data import PtData, get_dataset
 from hotpp.entrypoints import transform
 from hotpp.entrypoints.main import parse_args
 
@@ -176,3 +176,107 @@ def test_dpmd_ground_energy_preserves_other_tensors_and_source_file(tmp_path):
     np.testing.assert_array_equal(
         np.load(system / "set.000" / "energy.npy"), original_energy
     )
+
+
+def test_pt_to_pt_ground_energy_preserves_dtype_and_does_not_mutate_source(
+    tmp_path,
+):
+    source = tmp_path / "source.pt"
+    output = tmp_path / "shifted.pt"
+    collect_data = {
+        "energy_t": torch.tensor([-10.0], dtype=torch.float64),
+        "n_atoms": torch.tensor([2], dtype=torch.long),
+    }
+    collated_number = {
+        "energy_t": torch.tensor([0, 1], dtype=torch.long),
+        "n_atoms": torch.tensor([0, 1], dtype=torch.long),
+    }
+    torch.save(
+        (collect_data, collated_number, {"cutoff": 2.0, "n_data": 1}), source
+    )
+    source_dataset = PtData(str(source))
+    source_energy = source_dataset.collect_data["energy_t"].clone()
+
+    transform.main(
+        cutoff=2.0,
+        datapath=str(source),
+        datatype="pt",
+        properties=["energy"],
+        ground_energy=-4.0,
+        output=str(output),
+        batchsize=1,
+        num_workers=0,
+    )
+
+    shifted_dataset = PtData(str(output))
+    assert shifted_dataset[0]["energy_t"].dtype == torch.float64
+    torch.testing.assert_close(
+        shifted_dataset[0]["energy_t"], torch.tensor([-2.0], dtype=torch.float64)
+    )
+    torch.testing.assert_close(
+        source_dataset.collect_data["energy_t"], source_energy
+    )
+
+
+def test_transform_without_ground_energy_preserves_tensors_and_default_output(
+    tmp_path,
+):
+    system = _write_dpmd_system(tmp_path / "system", energy=-10.0)
+    properties = ["energy", "forces", "virial", "magnetic_forces"]
+    original = get_dataset(
+        cutoff=3.0,
+        datatype="dpmd",
+        datapath=str(system),
+        properties=properties,
+        spin=True,
+    )
+    expected_output = Path(f"{system}-{'-'.join(properties)}-3.0.pt")
+
+    transform.main(
+        cutoff=3.0,
+        datapath=str(system),
+        datatype="dpmd",
+        properties=properties,
+        spin=True,
+        batchsize=1,
+        num_workers=0,
+    )
+
+    assert expected_output.exists()
+    converted = PtData(str(expected_output))
+    for key in original[0]:
+        torch.testing.assert_close(converted[0][key], original[0][key])
+    assert converted.meta_data["ground_energy"] is None
+
+
+def test_pt_metadata_does_not_trigger_an_implicit_second_shift(tmp_path):
+    source = tmp_path / "already-shifted.pt"
+    output = tmp_path / "copied.pt"
+    torch.save(
+        (
+            {
+                "energy_t": torch.tensor([-2.0]),
+                "n_atoms": torch.tensor([2]),
+            },
+            {
+                "energy_t": torch.tensor([0, 1]),
+                "n_atoms": torch.tensor([0, 1]),
+            },
+            {"cutoff": 2.0, "n_data": 1, "ground_energy": -4.0},
+        ),
+        source,
+    )
+
+    transform.main(
+        cutoff=2.0,
+        datapath=str(source),
+        datatype="pt",
+        properties=["energy"],
+        output=str(output),
+        batchsize=1,
+        num_workers=0,
+    )
+
+    copied = PtData(str(output))
+    torch.testing.assert_close(copied[0]["energy_t"], torch.tensor([-2.0]))
+    assert copied.meta_data["ground_energy"] is None

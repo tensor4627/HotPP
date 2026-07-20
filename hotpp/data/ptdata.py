@@ -16,9 +16,15 @@ class PtData(AtomsDataset):
         self,
         ptdata: Union[PtDict, str, None] = None,
         indices: Optional[List[int]] = None,
+        ground_energy: Optional[float] = None,
         *args,
         **kwargs,
     ) -> None:
+        super().__init__(
+            indices=indices,
+            cutoff=kwargs.get("cutoff", 4.0),
+            ground_energy=ground_energy,
+        )
         if ptdata is None:
             self.collect_data = None
             self.collated_number = None
@@ -27,7 +33,7 @@ class PtData(AtomsDataset):
             self.collect_data, self.collated_number, self.meta_data = torch.load(ptdata)
         else:
             self.collect_data, self.collated_number, self.meta_data = ptdata
-        self.indices = indices
+        self.cutoff = self.meta_data.get("cutoff", self.cutoff)
         self.data_list = [None] * self.meta_data["n_data"]
 
     def __len__(self):
@@ -46,6 +52,11 @@ class PtData(AtomsDataset):
             for k in self.collect_data:
                 k_idx = self.collated_number[k]
                 data[k] = self.collect_data[k][k_idx[idx] : k_idx[idx + 1]]
+            if self.ground_energy is not None and "energy_t" in data:
+                n_atoms = data["n_atoms"].sum().to(data["energy_t"].dtype)
+                data["energy_t"] = (
+                    data["energy_t"] - n_atoms * self.ground_energy
+                )
             self.data_list[idx] = data
         return self.data_list[idx]
 
