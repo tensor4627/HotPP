@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from hotpp.data.dpmd import DeePMDData, expand_path, read_dpdata
 
@@ -80,3 +81,51 @@ def test_deepmd_data_accepts_a_string_datapath(tmp_path):
         cutoff=3.0,
     )
     assert len(dataset) == 2
+
+
+def test_spin_and_magnetic_force_are_exposed_to_hotpp(tmp_path):
+    system = _write_dpmd_system(tmp_path / "system", include_spin=True)
+    dataset = DeePMDData(
+        datapath=system,
+        properties=["energy", "forces", "virial", "magnetic_forces"],
+        spin=True,
+        cutoff=3.0,
+    )
+
+    data = dataset[0]
+    assert data["spin"].shape == (2, 3)
+    assert data["magnetic_forces_t"].shape == (2, 3)
+    np.testing.assert_allclose(data["spin"].numpy()[:, 2], 2.0)
+    np.testing.assert_allclose(data["magnetic_forces_t"].numpy(), 4.0)
+
+
+def test_spin_input_is_loaded_without_being_a_target_property(tmp_path):
+    system = _write_dpmd_system(tmp_path / "system", include_spin=True)
+    frames = read_dpdata(system, properties=["energy"], spin=True)
+    assert frames[0].info["spin"].shape == (2, 3)
+    assert "magnetic_forces" not in frames[0].info
+
+
+def test_missing_spin_file_names_the_required_file(tmp_path):
+    system = _write_dpmd_system(tmp_path / "system", include_spin=False)
+    with pytest.raises(FileNotFoundError, match=r"spin\.npy"):
+        read_dpdata(system, properties=["energy"], spin=True)
+
+
+def test_missing_magnetic_force_file_names_the_required_file(tmp_path):
+    system = _write_dpmd_system(tmp_path / "system", include_spin=False)
+    with pytest.raises(FileNotFoundError, match=r"force_mag\.npy"):
+        read_dpdata(system, properties=["magnetic_forces"])
+
+
+def test_unsupported_property_is_rejected_before_loading_sets(tmp_path):
+    system = _write_dpmd_system(tmp_path / "system")
+    with pytest.raises(ValueError, match=r"Unsupported DeePMD properties.*stress"):
+        read_dpdata(system, properties=["stress"])
+
+
+def test_frame_count_mismatch_identifies_the_bad_file(tmp_path):
+    system = _write_dpmd_system(tmp_path / "system", include_spin=True)
+    np.save(system / "set.000" / "force_mag.npy", np.zeros((1, 6)))
+    with pytest.raises(ValueError, match=r"force_mag\.npy.*expected 2, got 1"):
+        read_dpdata(system, properties=["magnetic_forces"])

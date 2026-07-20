@@ -13,6 +13,7 @@ _PROPERTY_SPECS = {
     "forces": ("force.npy", lambda natoms: (natoms, 3)),
     "virial": ("virial.npy", lambda natoms: (3, 3)),
     "polarizability": ("polarizability.npy", lambda natoms: (3, 3)),
+    "magnetic_forces": ("force_mag.npy", lambda natoms: (natoms, 3)),
 }
 
 
@@ -80,6 +81,7 @@ def read_dpdata(
             prop: _load_array(set_dir, _PROPERTY_SPECS[prop][0], len(box))
             for prop in properties
         }
+        spin_array = _load_array(set_dir, "spin.npy", len(box)) if spin else None
         real_type_path = os.path.join(set_dir, "real_atom_types.npy")
         real_type_list = (
             _load_array(set_dir, "real_atom_types.npy", len(box))
@@ -108,7 +110,7 @@ def read_dpdata(
                 ),
                 cell=_reshape_frame(box, frame_index, (3, 3), "box", set_dir),
             )
-            atoms.info = {
+            info = {
                 prop: _reshape_frame(
                     array,
                     frame_index,
@@ -118,6 +120,15 @@ def read_dpdata(
                 )
                 for prop, array in property_arrays.items()
             }
+            if spin_array is not None:
+                info["spin"] = _reshape_frame(
+                    spin_array,
+                    frame_index,
+                    (natoms, 3),
+                    "spin",
+                    set_dir,
+                )
+            atoms.info = info
             frames.append(atoms)
     return frames
 
