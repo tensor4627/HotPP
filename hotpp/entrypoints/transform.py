@@ -41,6 +41,7 @@ def main(
         properties=properties,
         spin=spin,
         indices=indices,
+        ground_energy=ground_energy,
     )
 
     data_loader = DataLoader(

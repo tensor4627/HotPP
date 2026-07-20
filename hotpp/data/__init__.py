@@ -16,6 +16,7 @@ def get_dataset(
     properties: Optional[List[str]] = None,
     spin: bool = False,
     indices: List[int] = None,
+    ground_energy: Optional[float] = None,
 ):
 
     kwargs = {
@@ -26,6 +27,7 @@ def get_dataset(
         "properties": properties,
         "spin": spin,
         "indices": indices,
+        "ground_energy": ground_energy,
     }
 
     return dataset_mapping[datatype](**kwargs)

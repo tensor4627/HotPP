@@ -15,10 +15,13 @@ class ASEData(AtomsDataset):
         properties: Optional[List[str]] = ["energy", "forces"],
         spin: bool = False,
         cutoff: float = 4.0,
+        ground_energy: Optional[float] = None,
         *args,
         **kwargs,
     ) -> None:
-        super().__init__(indices=indices, cutoff=cutoff)
+        super().__init__(
+            indices=indices, cutoff=cutoff, ground_energy=ground_energy
+        )
         if frames is None:
             self.frames = []
         elif isinstance(frames, str):
@@ -42,6 +45,7 @@ class ASEData(AtomsDataset):
             properties=self.properties,
             cutoff=self.cutoff,
             spin=self.spin,
+            ground_energy=self.ground_energy,
         )
         return data
 
@@ -61,10 +65,13 @@ class ASEDBData(AtomsDataset):
         properties: Optional[List[str]] = ["energy", "forces"],
         spin: bool = False,
         cutoff: float = 4.0,
+        ground_energy: Optional[float] = None,
         *args,
         **kwargs,
     ) -> None:
-        super().__init__(indices=indices, cutoff=cutoff)
+        super().__init__(
+            indices=indices, cutoff=cutoff, ground_energy=ground_energy
+        )
         self.conn = connect(datapath, use_lock_file=False)
         self.properties = properties
         self.spin = spin
@@ -87,6 +94,10 @@ class ASEDBData(AtomsDataset):
             info=row.data,
         )
         data = self.atoms_to_data(
-            atoms, properties=self.properties, cutoff=self.cutoff, spin=self.spin
+            atoms,
+            properties=self.properties,
+            cutoff=self.cutoff,
+            spin=self.spin,
+            ground_energy=self.ground_energy,
         )
         return data

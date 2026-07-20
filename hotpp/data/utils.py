@@ -29,7 +29,13 @@ def register_dataset(name: str):
 class AtomsDataset(Dataset, abc.ABC):
 
     @staticmethod
-    def atoms_to_data(atoms, cutoff, properties=["energy", "forces"], spin=False):
+    def atoms_to_data(
+        atoms,
+        cutoff,
+        properties=["energy", "forces"],
+        spin=False,
+        ground_energy=None,
+    ):
         dim = len(atoms.get_cell())
         idx_i, idx_j, offset = neighbor_list(
             "ijS", atoms, cutoff, self_interaction=False
@@ -126,8 +132,14 @@ class AtomsDataset(Dataset, abc.ABC):
         }
         for key in properties:
             if key in atoms.info:
+                value = atoms.info[key]
+                if key == "energy" and ground_energy is not None:
+                    value = (
+                        np.asarray(value, dtype=np.float64)
+                        - len(atoms) * ground_energy
+                    )
                 data[key + "_t"] = torch.tensor(
-                    atoms.info[key], dtype=EnvPara.FLOAT_PRECISION
+                    value, dtype=EnvPara.FLOAT_PRECISION
                 ).reshape(padding_shape[key])
                 if key + "weight" in atoms.info:
                     data[key + "_weight"] = torch.tensor(
@@ -150,9 +162,11 @@ class AtomsDataset(Dataset, abc.ABC):
         self,
         indices: Optional[List[int]] = None,
         cutoff: float = 4.0,
+        ground_energy: Optional[float] = None,
     ) -> None:
         self.indices = indices
         self.cutoff = cutoff
+        self.ground_energy = ground_energy
 
     @abc.abstractmethod
     def __len__(self):

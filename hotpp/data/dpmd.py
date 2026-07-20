@@ -146,11 +146,14 @@ class DeePMDData(AtomsDataset):
         properties: Optional[List[str]] = None,
         spin: bool = False,
         energy_reference: Optional[float] = None,
+        ground_energy: Optional[float] = None,
         cutoff: float = 4.0,
         *args,
         **kwargs,
     ) -> None:
-        super().__init__(indices=indices, cutoff=cutoff)
+        super().__init__(
+            indices=indices, cutoff=cutoff, ground_energy=ground_energy
+        )
         self.properties = (
             ["energy", "forces"] if properties is None else list(properties)
         )
@@ -181,6 +184,7 @@ class DeePMDData(AtomsDataset):
             properties=self.properties,
             cutoff=self.cutoff,
             spin=self.spin,
+            ground_energy=self.ground_energy,
         )
 
     def extend(
