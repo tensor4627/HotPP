@@ -4,9 +4,10 @@ from typing import List, Dict, Callable, Any, Optional, Union
 from .equivalent import TensorLinear, ElementTensorLinear
 from .activate import TensorActivateDict
 from ..utils import EnvPara
+from .tensor_readout import TensorInvariantReadout, DPA4CInvariantReadout
 
 
-__all__ = ["ReadoutLayer"]
+__all__ = ["ReadoutLayer", "TensorInvariantReadout", "DPA4CInvariantReadout"]
 
 
 class ReadoutMLP(nn.Module):

@@ -11,7 +11,7 @@ from torch import nn
 
 from hotpp.layer.utils import ElementLinear
 from .base import AtomicModule
-from ..layer import EmbeddingLayer, RadialLayer, ReadoutLayer
+from ..layer import EmbeddingLayer, RadialLayer, ReadoutLayer, TensorInvariantReadout, DPA4CInvariantReadout
 from ..layer.equivalent import (
     NonLinearLayer,
     GraphConvLayer,
@@ -193,6 +193,7 @@ class MiaoNet(AtomicModule):
         mean: float = 0.0,
         std: float = 1.0,
         norm_factor: float = 1.0,
+        tensor_readout: str = "none",
     ):
         super().__init__()
         self.register_buffer("mean", torch.tensor(mean).float())
@@ -218,11 +219,21 @@ class MiaoNet(AtomicModule):
             n_layers,
         )
 
-        self.readout_layer = ReadoutLayer(
-            n_dim=hidden_nodes[-1],
-            target_way=target_way,
-            activate_fn=activate_fn,
-        )
+        if tensor_readout == "none":
+            self.readout_layer = ReadoutLayer(
+                n_dim=hidden_nodes[-1], target_way=target_way, activate_fn=activate_fn,
+            )
+        else:
+            if target_way != {"site_energy": 0} or max_out_way[-1] != 2:
+                raise ValueError("Tensor readout requires energy targets and final max_out_way=2")
+            if tensor_readout == "dpa4c":
+                self.readout_layer = DPA4CInvariantReadout(
+                    n_dim=hidden_nodes[-1], activate_fn=activate_fn,
+                )
+            else:
+                self.readout_layer = TensorInvariantReadout(
+                    n_dim=hidden_nodes[-1], mode=tensor_readout, activate_fn=activate_fn,
+                )
         # TensorAggregateOP.set_max(max(max_in_way), max(max_out_way), max(max_r_way))
 
     def calculate(

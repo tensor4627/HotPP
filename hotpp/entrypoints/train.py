@@ -70,6 +70,7 @@ DefaultPara = {
         "maxRWay": 2,
         "maxMWay": 2,
         "maxOutWay": 2,
+        "tensorReadout": "none",
         "maxNBody": 3,
         "nHidden": 64,
         "targetWay": {0: "site_energy"},
@@ -402,7 +403,14 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
     radial_fn = get_radial(p_dict, cut_fn)
     max_r_way = expand_para(model_dict["maxRWay"], model_dict["nLayer"])
     max_out_way = expand_para(model_dict["maxOutWay"], model_dict["nLayer"])
-    max_out_way[-1] = max(target_way.values())
+    tensor_readout = model_dict.get("tensorReadout", "none")
+    if tensor_readout not in ("none", "quadratic", "cubic", "dpa4c"):
+        raise ValueError("Model.tensorReadout must be none, quadratic, cubic or dpa4c")
+    if tensor_readout == "none":
+        max_out_way[-1] = max(target_way.values())
+    elif (model_dict["net"] != "miao" or target_way != {"site_energy": 0}
+          or max_out_way[-1] != 2 or max_r_way[-1] < 2):
+        raise ValueError("Tensor readout requires ordinary miao energy/forces/virial, maxOutWay=2 and final maxRWay>=2")
     output_dim = expand_para(model_dict["nHidden"], model_dict["nLayer"])
     max_n_body = expand_para(model_dict["maxNBody"], model_dict["nLayer"])
 
@@ -419,6 +427,7 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
             mean=mean,
             std=std,
             norm_factor=n_neighbor,
+            tensor_readout=tensor_readout,
         ).to(p_dict["device"])
     elif model_dict["net"] == "miaomiao":
         model = MiaoMiaoNet(
