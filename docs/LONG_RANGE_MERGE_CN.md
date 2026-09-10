@@ -1,5 +1,8 @@
 # lr 合入 hotpp-fast：功能和验证
 
+下文记录 `024ed84` 合并时的状态。后续已接入单层 DPA4C+长程读出及 CUDA Graph 加速，
+当前使用方法与测速见[长程推理加速](LONG_RANGE_ACCELERATION_CN.md)。
+
 合并日期：2026-09-11。来源为官方远端 `origin/lr` 的
 `314472772ea3235a1ae86b984cbf7dec4edc8ad8`，已通过 `git ls-remote` 核对。
 合并前 `hotpp-fast` 为 `902c4fa`。采用保留双方历史的 merge，保留 `lr`

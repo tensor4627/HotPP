@@ -222,12 +222,15 @@ class MiaoNet(AtomicModule):
             n_layers,
         )
 
+        self.multipole_readout = None
         if tensor_readout == "none":
             self.readout_layer = ReadoutLayer(
                 n_dim=hidden_nodes[-1], target_way=target_way, activate_fn=activate_fn,
             )
         else:
-            if target_way != {"site_energy": 0} or max_out_way[-1] != 2:
+            if ("site_energy" not in target_way or
+                    any(key not in ("site_energy", "charge", "dipole_pme") for key in target_way)
+                    or max_out_way[-1] != 2):
                 raise ValueError("Tensor readout requires energy targets and final max_out_way=2")
             if tensor_readout == "dpa4c":
                 self.readout_layer = DPA4CInvariantReadout(
@@ -236,6 +239,11 @@ class MiaoNet(AtomicModule):
             else:
                 self.readout_layer = TensorInvariantReadout(
                     n_dim=hidden_nodes[-1], mode=tensor_readout, activate_fn=activate_fn,
+                )
+            multipole_targets = {key: way for key, way in target_way.items() if key != "site_energy"}
+            if multipole_targets:
+                self.multipole_readout = ReadoutLayer(
+                    n_dim=hidden_nodes[-1], target_way=multipole_targets, activate_fn=activate_fn,
                 )
         if lr_method not in (None, "", "ewald", "pme"):
             raise ValueError("lr_method must be empty, ewald or pme")
@@ -266,6 +274,9 @@ class MiaoNet(AtomicModule):
         for en_equivalent in self.en_equivalent_blocks:
             node_info, edge_info = en_equivalent(node_info, edge_info, batch_data)
         output_tensors = self.readout_layer(node_info, batch_data)
+        if hasattr(self, "multipole_readout"):
+            if self.multipole_readout is not None:
+                output_tensors.update(self.multipole_readout(node_info, batch_data))
         if 0 in node_info:
             output_tensors["node_info"] = node_info[0]
         if "site_energy" in output_tensors:

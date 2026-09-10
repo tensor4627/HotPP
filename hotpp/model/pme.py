@@ -407,6 +407,13 @@ class DifferentiablePME(torch.nn.Module):
         pix = torch.pi * x
         return torch.where(torch.abs(x) < 1e-15, torch.ones_like(x), torch.sin(pix) / pix)
 
+    def __getstate__(self):
+        state = super().__getstate__().copy()
+        for key in ("grid_size", "icell", "green_k", "device"):
+            state.pop(key, None)
+        state["interpolator"] = InterpolationMethod(self.interpolator.method, self.interpolation_order)
+        return state
+
     def _compute_influence_factor(self, n1: torch.Tensor, n2: torch.Tensor, n3: torch.Tensor) -> torch.Tensor:
         """
         Deconvolution factor for assignment kernel:

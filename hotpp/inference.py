@@ -107,6 +107,8 @@ class _InferenceMiaoNet(MiaoNet):
         self.embedding_layer = source.embedding_layer
         self.target_way = dict(source.target_way)
         self.readout_layer = source.readout_layer
+        self.multipole_readout = getattr(source, "multipole_readout", None)
+        self.lr_model = getattr(source, "lr_model", None)
         self.en_equivalent_blocks = source.en_equivalent_blocks
         for block in self.en_equivalent_blocks:
             if block.edge_block is not None:
@@ -121,11 +123,6 @@ class _InferenceMiaoNet(MiaoNet):
 
 def _make_inference_variant(reference):
     """Return the validated algebraic rewrite as a frozen deep copy."""
-    if any(getattr(module, "lr_model", None) is not None for module in reference.modules()):
-        raise ValueError(
-            "PreparedInference does not support long-range Ewald/PME models; "
-            "use the eager model to include long-range energy, forces and virial"
-        )
     model = copy.deepcopy(reference)
     if hasattr(model, "models") and "main" in model.models:
         source = model.models["main"]
@@ -183,7 +180,8 @@ class _StaticEnergyModel(nn.Module):
         if "virial" in properties or "stress" in properties:
             derivatives.append(batch_data["scaling"])
 
-        site = self.model.calculate(batch_data)["site_energy"]
+        output = self.model.calculate(batch_data)
+        site = output["site_energy"]
         result = torch.jit.annotate(Dict[str, torch.Tensor], {})
         if "energy" in properties:
             if torch.jit.is_scripting():
@@ -196,12 +194,17 @@ class _StaticEnergyModel(nn.Module):
                 result["energy_p"] = _stable_reduce(
                     site, batch_data["batch"], batch_data["n_atoms"].shape[0]
                 )
+            if "energy_lr" in output:
+                result["energy_p"] = result["energy_p"] + output["energy_lr"].double()
 
         grads = torch.jit.annotate(List[Optional[torch.Tensor]], [])
         if len(derivatives) > 0:
+            total = site.sum()
+            if "energy_lr" in output:
+                total = total + output["energy_lr"].sum()
             grads = list(
                 torch.autograd.grad(
-                    [site.sum()], derivatives, create_graph=create_graph
+                    [total], derivatives, create_graph=create_graph
                 )
             )
         if "forces" in properties:
@@ -429,6 +432,7 @@ class PreparedInference:
         staged_inputs=False,
         fuse_radial=False,
         distribute_padding=True,
+        optimize_long_range=True,
     ):
         if capacity_multiple < 1 or capacity_factor < 1:
             raise ValueError(
@@ -457,6 +461,14 @@ class PreparedInference:
             )
         source = _make_inference_variant(reference)
         main = source.models["main"] if hasattr(source, "models") else source
+        self._lr_main = main
+        self._lr_source = getattr(main, "lr_model", None)
+        self._lr_cell_key = None
+        self.optimize_long_range = optimize_long_range
+        if hasattr(source, "models"):
+            for name, component in source.models.items():
+                if name != "main" and getattr(component, "lr_model", None) is not None:
+                    raise ValueError("PreparedInference supports a long-range module only on the main MiaoNet")
         for block in main.en_equivalent_blocks:
             for mixing in block.node_block.graph_conv.rbf_mixing_list:
                 if mixing.linear.linear.bias is not None:
@@ -484,6 +496,8 @@ class PreparedInference:
             normalized[name] = batch[name].to(dtype=self.model_dtype)
         if "volume" in batch:
             normalized["volume"] = batch["volume"].to(dtype=self.model_dtype)
+        if "cell" in batch:
+            normalized["cell"] = batch["cell"].to(dtype=self.model_dtype)
         return normalized
 
     def __call__(self, batch):
@@ -508,6 +522,17 @@ class PreparedInference:
             self.model_dtype if self.staged_inputs else batch["coordinate"].dtype,
             batch["coordinate"].device,
         )
+        if self._lr_source is not None:
+            if "cell" not in batch or batch["cell"].shape != (1, 3, 3):
+                raise ValueError("Long-range inference needs cell with shape [1, 3, 3]")
+            geometry_keys = ["cell"]
+            if any(p in self.properties for p in ("virial", "stress")):
+                geometry_keys.append("scaling")
+            if self._lr_cell_key is None or any(name not in self.static_input_keys for name in geometry_keys):
+                cell_key = tuple(tuple(batch[name].detach().cpu().reshape(-1).tolist()) for name in geometry_keys)
+            else:
+                cell_key = self._lr_cell_key
+            key += (cell_key,)
         padded = None
         padding_vector = None
         padding_indices = None
@@ -544,6 +569,16 @@ class PreparedInference:
                 )
         if self.key != key:
             self.graph = None
+            if self._lr_source is not None:
+                from hotpp.long_range_inference import prepare_long_range
+                strain = any(p in self.properties for p in ("virial", "stress"))
+                cell = padded["cell"][0].detach()
+                if strain:
+                    cell = cell @ padded["scaling"][0].detach()
+                self._lr_main.lr_model = prepare_long_range(
+                    self._lr_source, cell, strain, self.optimize_long_range,
+                )
+                self._lr_cell_key = cell_key
             with torch._dynamo.config.patch(
                 recompile_limit=64, fail_on_recompile_limit_hit=True
             ):

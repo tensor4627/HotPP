@@ -107,8 +107,10 @@ def test_model_energy_force_strain_training_and_roundtrip(method, targets):
     pred = restored(fresh(data), props, False)
     for prop in props:
         torch.testing.assert_close(pred[prop + "_p"], ref[prop + "_p"])
-    with pytest.raises(ValueError, match="long-range"):
-        _make_inference_variant(model)
+    variant = _make_inference_variant(model)
+    optimized = variant(fresh(data), props, False)
+    for prop in props:
+        torch.testing.assert_close(optimized[prop + "_p"], ref[prop + "_p"])
 
 
 def reciprocal_inputs(targets):
