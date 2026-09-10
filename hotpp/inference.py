@@ -1,0 +1,564 @@
+"""Optimized, opt-in inference for frozen ordinary MiaoNet potentials.
+
+This module is deliberately separate from training and from the legacy
+TorchScript deployment route. It preserves the supplied checkpoint while
+using algebraically equivalent message-passing layouts, stable FP64 total
+energy reduction, ``torch.compile`` and fixed-shape CUDA Graph replay.
+
+The supported contract is intentionally narrow: one non-empty structure,
+ordinary ``MiaoNet`` in ``node_j`` mode, no edge updates, no spin, frozen
+parameters, first derivatives only, and E/F/virial/stress outputs. Returned
+buffers belong to the CUDA Graph and are overwritten by the next call.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from typing import Dict, List, Optional
+
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+from hotpp.model.miao import MiaoNet
+from hotpp.layer.radial import MLPPoly
+from hotpp.layer.utils import ElementIndependentLinear
+from hotpp.utils import (
+    _aggregate_new,
+    _scatter_add,
+    add_scaling,
+    expand_to,
+    find_distances,
+    find_moment,
+    res_add,
+)
+
+
+class _InferenceNodeBlock(nn.Module):
+    def __init__(self, source):
+        super().__init__()
+        self.graph_conv = source.graph_conv
+        self.self_interact = source.self_interact
+        self.non_linear = source.non_linear
+        self.register_buffer("norm_factor", source.norm_factor)
+        self.radial_factors = None
+        self.used_radial_ways = sorted({p[1] for p in self.graph_conv.tensor_product.combinations})
+        if self.graph_conv.conv_mode != "node_j":
+            raise ValueError("Optimized inference supports only conv_mode=node_j")
+        for linear in self.graph_conv.tensor_product.linear_list:
+            if linear.linear.bias is not None:
+                raise ValueError("Moving linear after scatter requires bias-free paths")
+
+    def forward(
+        self,
+        node_info: Dict[int, torch.Tensor],
+        edge_info: Dict[int, torch.Tensor],
+        batch_data: Dict[str, torch.Tensor],
+    ) -> Dict[int, torch.Tensor]:
+        idx_i, idx_j = batch_data["idx_i"], batch_data["idx_j"]
+        n_atoms = batch_data["atomic_number"].shape[0]
+        _, dij, _ = find_distances(batch_data)
+        factors = None
+        if self.radial_factors is not None:
+            factors = self.radial_factors(dij)
+            radial = dij
+        else:
+            radial = self.graph_conv.radial_fn(dij)
+
+        # U(h[j]) = U(h)[j]: apply the channel map once per atom.
+        node_linear = self.graph_conv.U(node_info)
+        x = torch.jit.annotate(Dict[int, torch.Tensor], {})
+        for way in range(self.graph_conv.max_in_way + 1):
+            x[way] = node_linear[way][idx_j]
+
+        y = torch.jit.annotate(Dict[int, torch.Tensor], {})
+        for way, mixing in enumerate(self.graph_conv.rbf_mixing_list):
+            if way in self.used_radial_ways:
+                factor = factors[way] if factors is not None else mixing(radial, batch_data)
+                y[way] = find_moment(batch_data, way).unsqueeze(1) * expand_to(
+                    factor, way + 2
+                )
+
+        reduced = torch.jit.annotate(Dict[int, torch.Tensor], {})
+        # A bias-free channel map commutes with the neighbor sum.
+        for p, linear in enumerate(self.graph_conv.tensor_product.linear_list):
+            x_way, y_way, out_way = self.graph_conv.tensor_product.combinations[p]
+            product = _aggregate_new(x[x_way], y[y_way], x_way, y_way, out_way)
+            node_product = _scatter_add(product, idx_i, dim_size=n_atoms)
+            output = linear(node_product)
+            if out_way in reduced:
+                reduced[out_way] = reduced[out_way] + output
+            else:
+                reduced[out_way] = output
+
+        normalized = torch.jit.annotate(Dict[int, torch.Tensor], {})
+        for way in reduced:
+            normalized[way] = reduced[way] / self.norm_factor
+        result = self.non_linear(self.self_interact(normalized))
+        return res_add(node_info, result)
+
+
+class _InferenceMiaoNet(MiaoNet):
+    def __init__(self, source):
+        nn.Module.__init__(self)
+        self.register_buffer("mean", source.mean)
+        self.register_buffer("std", source.std)
+        self.embedding_layer = source.embedding_layer
+        self.target_way = dict(source.target_way)
+        self.readout_layer = source.readout_layer
+        self.en_equivalent_blocks = source.en_equivalent_blocks
+        for block in self.en_equivalent_blocks:
+            if block.edge_block is not None:
+                raise ValueError("Optimized inference supports only no_update edges")
+            block.node_block = _InferenceNodeBlock(block.node_block)
+
+    def get_init_info(self, batch_data: Dict[str, torch.Tensor]):
+        nodes = {0: self.embedding_layer(batch_data=batch_data)}
+        edges = torch.jit.annotate(Dict[int, torch.Tensor], {})
+        return nodes, edges
+
+
+def _make_inference_variant(reference):
+    """Return the validated algebraic rewrite as a frozen deep copy."""
+    model = copy.deepcopy(reference)
+    if hasattr(model, "models") and "main" in model.models:
+        source = model.models["main"]
+        if type(source) is not MiaoNet:
+            raise TypeError("Only an ordinary MiaoNet main potential is supported")
+        model.models["main"] = _InferenceMiaoNet(source)
+    elif type(model) is MiaoNet:
+        source = model
+        model = _InferenceMiaoNet(source)
+        for name in ("cutoff", "all_elements"):
+            if hasattr(source, name):
+                model.register_buffer(name, getattr(source, name))
+    else:
+        raise TypeError("Expected a MiaoNet or a composite with a MiaoNet main potential")
+    return model.eval().requires_grad_(False)
+
+
+@torch.compiler.disable
+def _prepare_strained_geometry(batch_data):
+    add_scaling(batch_data)
+
+
+@torch.compiler.disable
+def _stable_reduce(values, batch_index, batch_count):
+    if batch_count == 1:
+        return values.sum(dim=0, dtype=torch.float64, keepdim=True)
+    return _scatter_add(values.double(), batch_index, dim_size=batch_count)
+
+
+class _StaticEnergyModel(nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(
+        self,
+        batch_data: Dict[str, torch.Tensor],
+        properties: List[str],
+        create_graph: bool = False,
+    ) -> Dict[str, torch.Tensor]:
+        for prop in properties:
+            if prop not in ["energy", "forces", "virial", "stress"]:
+                raise ValueError("Optimized inference supports only E/F/virial/stress")
+        derivatives = torch.jit.annotate(List[torch.Tensor], [])
+        if "forces" in properties:
+            batch_data["coordinate"].requires_grad_()
+        if "virial" in properties or "stress" in properties:
+            batch_data["scaling"].requires_grad_()
+            if torch.jit.is_scripting():
+                add_scaling(batch_data)
+            else:
+                _prepare_strained_geometry(batch_data)
+        if "forces" in properties:
+            derivatives.append(batch_data["coordinate"])
+        if "virial" in properties or "stress" in properties:
+            derivatives.append(batch_data["scaling"])
+
+        site = self.model.calculate(batch_data)["site_energy"]
+        result = torch.jit.annotate(Dict[str, torch.Tensor], {})
+        if "energy" in properties:
+            if torch.jit.is_scripting():
+                result["energy_p"] = _scatter_add(
+                    site.double(),
+                    batch_data["batch"],
+                    dim_size=batch_data["n_atoms"].shape[0],
+                )
+            else:
+                result["energy_p"] = _stable_reduce(
+                    site, batch_data["batch"], batch_data["n_atoms"].shape[0]
+                )
+
+        grads = torch.jit.annotate(List[Optional[torch.Tensor]], [])
+        if len(derivatives) > 0:
+            grads = list(
+                torch.autograd.grad(
+                    [site.sum()], derivatives, create_graph=create_graph
+                )
+            )
+        if "forces" in properties:
+            force_grad = grads[0]
+            if force_grad is not None:
+                result["forces_p"] = -force_grad
+        if "virial" in properties or "stress" in properties:
+            strain_grad = grads[-1]
+            if strain_grad is not None:
+                if "virial" in properties:
+                    result["virial_p"] = -strain_grad
+                if "stress" in properties:
+                    result["stress_p"] = (
+                        strain_grad / batch_data["volume"][:, None, None]
+                    )
+        return result
+
+
+class _GraphReplay(nn.Module):
+    """Fixed-shape CUDA Graph replay including per-call device input copies."""
+
+    def __init__(
+        self,
+        model,
+        batch,
+        properties,
+        static_input_keys=(),
+        physical_edge_count=None,
+        padding_offset=None,
+        padding_indices=None,
+    ):
+        super().__init__()
+        self.model = model
+        self.properties = tuple(properties)
+        self.static_input_keys = frozenset(static_input_keys)
+        unknown = self.static_input_keys - set(batch)
+        if unknown:
+            raise ValueError(f"Unknown static input keys: {sorted(unknown)}")
+        self.inputs = {key: value.detach().clone() for key, value in batch.items()}
+        self.physical_edge_count = (
+            self.inputs["idx_i"].numel()
+            if physical_edge_count is None
+            else int(physical_edge_count)
+        )
+        self.padding_offset = padding_offset
+        self.padding_indices = padding_indices
+        self.graph = torch.cuda.CUDAGraph()
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        needs_grad = any(p in properties for p in ("forces", "virial", "stress"))
+        with torch.cuda.stream(stream), torch.set_grad_enabled(needs_grad):
+            for _ in range(10):
+                self.model(dict(self.inputs), list(self.properties), create_graph=False)
+        torch.cuda.current_stream().wait_stream(stream)
+        torch.cuda.synchronize()
+        with torch.cuda.graph(self.graph, stream=stream), torch.set_grad_enabled(needs_grad):
+            self.outputs = self.model(
+                dict(self.inputs), list(self.properties), create_graph=False
+            )
+        torch.cuda.synchronize()
+
+    def forward(self, batch_data, properties, create_graph=False):
+        if create_graph or tuple(properties) != self.properties:
+            raise ValueError(
+                "CUDA replay requires the captured properties and create_graph=False"
+            )
+        with torch.no_grad():
+            for key, target in self.inputs.items():
+                source = batch_data[key]
+                if (
+                    source.shape != target.shape
+                    or source.dtype != target.dtype
+                    or source.device != target.device
+                ):
+                    raise ValueError(
+                        f"CUDA replay input contract changed for {key}; recapture required"
+                    )
+                if key not in self.static_input_keys:
+                    target.copy_(source)
+        self.graph.replay()
+        return self.outputs
+
+    def forward_staged(self, batch_data, properties, create_graph=False):
+        """Copy variable-length edges into persistent graph input buffers."""
+        if create_graph or tuple(properties) != self.properties:
+            raise ValueError(
+                "CUDA replay requires the captured properties and create_graph=False"
+            )
+        edge_count = int(batch_data["idx_i"].numel())
+        capacity = int(self.inputs["idx_i"].numel())
+        if edge_count > capacity or batch_data["idx_j"].numel() != edge_count:
+            raise ValueError("Staged edge input exceeds the captured capacity")
+        with torch.no_grad():
+            for key, target in self.inputs.items():
+                source = batch_data[key]
+                if source.device != target.device:
+                    raise ValueError(f"CUDA replay device changed for {key}")
+                if key in ("idx_i", "idx_j", "offset"):
+                    if source.shape[0] != edge_count or source.shape[1:] != target.shape[1:]:
+                        raise ValueError(f"Invalid staged edge shape for {key}")
+                    target[:edge_count].copy_(source)
+                else:
+                    if source.shape != target.shape:
+                        raise ValueError(f"CUDA replay input shape changed for {key}")
+                    if key not in self.static_input_keys:
+                        target.copy_(source)
+            if edge_count < self.physical_edge_count:
+                for name in ("idx_i", "idx_j"):
+                    tail = self.inputs[name][edge_count : self.physical_edge_count]
+                    if self.padding_indices is None:
+                        tail.zero_()
+                    else:
+                        tail.copy_(self.padding_indices[edge_count : self.physical_edge_count])
+                if self.padding_offset is None:
+                    raise RuntimeError("Missing staged padding offset")
+                self.inputs["offset"][edge_count : self.physical_edge_count].copy_(
+                    self.padding_offset
+                )
+        self.physical_edge_count = edge_count
+        self.graph.replay()
+        return self.outputs
+
+
+class _FusedRadialFactors(nn.Module):
+    """Fold adjacent frozen linear maps and pack the required radial orders.
+
+    (A x + b) times a scalar cutoff, followed by bias-free B, equals
+    (B A x + B b) times that cutoff. Build the coefficients in FP64, then
+    return to the original network dtype; geometry gradients remain live.
+    """
+
+    def __init__(self, node_block):
+        super().__init__()
+        radial = node_block.graph_conv.radial_fn
+        if type(radial) is not MLPPoly or type(radial.mlp[-1]) is not nn.Linear:
+            raise ValueError("Radial folding requires MLPPoly ending in an ordinary Linear")
+        self.basis = radial.radial_fn
+        self.prefix = radial.mlp[:-1]
+        self.cutoff_fn = radial.cutoff_fn
+        self.ways = node_block.used_radial_ways
+        last = radial.mlp[-1]
+        weights, biases = [], []
+        self.widths = []
+        for way in self.ways:
+            wrapper = node_block.graph_conv.rbf_mixing_list[way].linear
+            if type(wrapper) is not ElementIndependentLinear:
+                raise ValueError("Radial folding requires element-independent bias-free mixing")
+            mixing = wrapper.linear
+            if type(mixing) is not nn.Linear or mixing.bias is not None:
+                raise ValueError("Radial folding requires element-independent bias-free mixing")
+            weights.append((mixing.weight.double() @ last.weight.double()).to(last.weight.dtype))
+            if last.bias is not None:
+                biases.append((mixing.weight.double() @ last.bias.double()).to(last.weight.dtype))
+            self.widths.append(mixing.out_features)
+        self.register_buffer("weight", torch.cat(weights, dim=0))
+        self.register_buffer("bias", torch.cat(biases) if biases else None)
+
+    def forward(self, distances):
+        basis = self.basis(distances)
+        packed = F.linear(self.prefix(basis), self.weight, self.bias)
+        if self.cutoff_fn is not None:
+            packed = packed * self.cutoff_fn(distances.unsqueeze(-1))
+        pieces = torch.split(packed, self.widths, dim=-1)
+        return {way: part for way, part in zip(self.ways, pieces)}
+
+
+def _fuse_radial_factors(model):
+    main = model.models["main"] if hasattr(model, "models") else model
+    for block in main.en_equivalent_blocks:
+        block.node_block.radial_factors = _FusedRadialFactors(block.node_block)
+
+
+class _FlatLinear(nn.Linear):
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        if inputs.dim() <= 2:
+            return F.linear(inputs, self.weight, self.bias)
+        shape = list(inputs.shape)
+        shape[-1] = self.out_features
+        flattened = inputs.reshape(-1, self.in_features)
+        return F.linear(flattened, self.weight, self.bias).reshape(shape)
+
+
+def _flatten_linears(model):
+    """Replace Linear layouts on the already detached inference copy."""
+    def replace(parent):
+        for name, child in list(parent.named_children()):
+            if type(child) is nn.Linear:
+                layer = _FlatLinear(
+                    child.in_features,
+                    child.out_features,
+                    bias=child.bias is not None,
+                    device=child.weight.device,
+                    dtype=child.weight.dtype,
+                )
+                layer.weight = child.weight
+                layer.bias = child.bias
+                setattr(parent, name, layer)
+            else:
+                replace(child)
+
+    replace(model)
+    return model.eval().requires_grad_(False)
+
+
+class PreparedInference:
+    """Prepare one frozen ordinary MiaoNet for repeated CUDA inference.
+
+    ``reference`` must be an eager HotPP module, not a frozen TorchScript
+    archive. ``properties`` and atom count are fixed for a captured graph;
+    changing edge count within the reserved capacity does not recapture.
+    ``static_input_keys`` is an advanced deployment option: callers must
+    rebuild the runtime before any named tensor value changes.
+    """
+
+    def __init__(
+        self,
+        reference,
+        *,
+        compile_model=True,
+        flatten=True,
+        properties=("energy", "forces"),
+        capacity_multiple=256,
+        capacity_factor=1.2,
+        static_input_keys=(),
+        staged_inputs=False,
+        fuse_radial=False,
+        distribute_padding=True,
+    ):
+        if capacity_multiple < 1 or capacity_factor < 1:
+            raise ValueError(
+                "capacity_multiple must be positive and capacity_factor >= 1"
+            )
+        if torch.get_float32_matmul_precision() != "highest":
+            raise ValueError(
+                "Validated inference requires torch float32 matmul precision 'highest'"
+            )
+        if not torch.cuda.is_available():
+            raise RuntimeError("PreparedInference requires CUDA")
+        self.cutoff = float(reference.cutoff)
+        self.properties = list(properties)
+        self.capacity_multiple = int(capacity_multiple)
+        self.capacity_factor = float(capacity_factor)
+        self.static_input_keys = tuple(static_input_keys)
+        self.staged_inputs = bool(staged_inputs)
+        self.distribute_padding = bool(distribute_padding)
+        if (
+            self.staged_inputs
+            and any(p in properties for p in ("virial", "stress"))
+            and "scaling" not in self.static_input_keys
+        ):
+            raise ValueError(
+                "Staged virial/stress inference requires scaling to be static"
+            )
+        source = _make_inference_variant(reference)
+        main = source.models["main"] if hasattr(source, "models") else source
+        for block in main.en_equivalent_blocks:
+            for mixing in block.node_block.graph_conv.rbf_mixing_list:
+                if mixing.linear.linear.bias is not None:
+                    raise ValueError(
+                        "Zero-message padding requires bias-free radial mixing"
+                    )
+        if fuse_radial:
+            _fuse_radial_factors(source)
+        if flatten:
+            source = _flatten_linears(source)
+        self.model_dtype = next(source.parameters()).dtype
+        self.model = _StaticEnergyModel(source)
+        if compile_model:
+            self.model = torch.compile(self.model, dynamic=False)
+        self.graph = None
+        self.key = None
+        self.captures = 0
+        self.capacity = 0
+
+    def _normalize_for_model(self, batch):
+        normalized = dict(batch)
+        for name in ("atomic_number", "idx_i", "idx_j", "n_atoms", "batch"):
+            normalized[name] = batch[name].to(dtype=torch.int64)
+        for name in ("coordinate", "offset", "scaling"):
+            normalized[name] = batch[name].to(dtype=self.model_dtype)
+        if "volume" in batch:
+            normalized["volume"] = batch["volume"].to(dtype=self.model_dtype)
+        return normalized
+
+    def __call__(self, batch):
+        if batch["n_atoms"].numel() != 1 or batch["coordinate"].shape[0] == 0:
+            raise ValueError("PreparedInference expects one nonempty structure per call")
+        edge_count = batch["idx_i"].numel()
+        same_atoms = self.key is not None and self.key[0] == batch["coordinate"].shape
+        capacity = self.capacity if same_atoms else 0
+        if edge_count > capacity:
+            capacity = (
+                math.ceil(
+                    edge_count * self.capacity_factor / self.capacity_multiple
+                )
+                * self.capacity_multiple
+            )
+        capacity = max(capacity, self.capacity_multiple)
+        extra = capacity - edge_count
+        key = (
+            batch["coordinate"].shape,
+            batch["n_atoms"].shape,
+            capacity,
+            self.model_dtype if self.staged_inputs else batch["coordinate"].dtype,
+            batch["coordinate"].device,
+        )
+        padded = None
+        padding_vector = None
+        padding_indices = None
+        if not self.staged_inputs or self.key != key:
+            model_batch = (
+                self._normalize_for_model(batch) if self.staged_inputs else batch
+            )
+            padded = dict(model_batch)
+            if self.distribute_padding:
+                if self.key == key:
+                    padding_indices = self.graph.padding_indices
+                else:
+                    padding_indices = torch.arange(
+                        capacity, dtype=model_batch["idx_i"].dtype,
+                        device=model_batch["idx_i"].device,
+                    ) % batch["coordinate"].shape[0]
+            padding_vector = model_batch["offset"].new_zeros((1, 3))
+            padding_vector[:, 0] = self.cutoff + 1
+            if any(p in self.properties for p in ("virial", "stress")):
+                padding_vector = padding_vector @ torch.linalg.inv(
+                    model_batch["scaling"].detach()[0]
+                )
+            if extra:
+                for name in ("idx_i", "idx_j"):
+                    indices = (
+                        model_batch[name].new_zeros(extra) if padding_indices is None
+                        else padding_indices[edge_count:]
+                    )
+                    padded[name] = torch.cat(
+                        (model_batch[name], indices)
+                    )
+                padded["offset"] = torch.cat(
+                    (model_batch["offset"], padding_vector.expand(extra, 3))
+                )
+        if self.key != key:
+            self.graph = None
+            with torch._dynamo.config.patch(
+                recompile_limit=64, fail_on_recompile_limit_hit=True
+            ):
+                self.graph = _GraphReplay(
+                    self.model,
+                    padded,
+                    self.properties,
+                    static_input_keys=self.static_input_keys,
+                    physical_edge_count=edge_count,
+                    padding_offset=padding_vector,
+                    padding_indices=padding_indices,
+                )
+            self.key = key
+            self.capacity = capacity
+            self.captures += 1
+        if self.staged_inputs:
+            return self.graph.forward_staged(
+                batch, self.properties, create_graph=False
+            )
+        return self.graph(padded, self.properties, create_graph=False)
+
+
+__all__ = ["PreparedInference"]
