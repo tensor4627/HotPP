@@ -12,6 +12,7 @@
 
 # Documentation
 * An overview of code documentation and tutorials for getting started with `HotPP` can be found [here](https://hotpp.readthedocs.io/en/latest/) folder.
+* Optional inference acceleration, tensor readouts, benchmarks, and merge review: [开发报告](docs/INFERENCE_DEVELOPMENT_REPORT_CN.md).
 
 # Installation
 <span id= "using_pip"> </span>
