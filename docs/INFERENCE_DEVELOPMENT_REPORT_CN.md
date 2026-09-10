@@ -3,7 +3,7 @@
 ## 1. 交付范围
 
 审查基线：`spintorque` 的 `0b8d88c173b8377a8043fea258398e0282605e59`。
-合并审查分支：`codex/hotpp-inference-review`。
+合并审查分支：`hotpp-fast`。
 
 本次整理包括两类独立的改动：
 
@@ -264,9 +264,9 @@ python -m pytest unittests/test_inference.py unittests/test_stats_element_order.
 人工审查可使用：
 
 ```bash
-git diff --stat 0b8d88c..codex/hotpp-inference-review
-git diff 0b8d88c..codex/hotpp-inference-review -- hotpp
-git log --oneline 0b8d88c..codex/hotpp-inference-review
+git diff --stat 0b8d88c..hotpp-fast
+git diff 0b8d88c..hotpp-fast -- hotpp
+git log --oneline 0b8d88c..hotpp-fast
 ```
 
 历史速度反映相应日期的实现和硬件，不自动视为清理后代码的重新测速。
