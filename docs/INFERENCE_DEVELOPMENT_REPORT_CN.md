@@ -5,6 +5,10 @@
 审查基线：`spintorque` 的 `0b8d88c173b8377a8043fea258398e0282605e59`。
 合并审查分支：`hotpp-fast`。
 
+2026-09-11 更新：该分支另合入了 `origin/lr` 的 Ewald/PME 长程功能及其上游示例。
+以下速度数字仍只对应原短程模型；长程功能的配置、修复、测试与使用范围见
+[长程合并说明](LONG_RANGE_MERGE_CN.md)。
+
 本次整理包括两类独立的改动：
 
 1. **同一势函数的实现优化**：可选 `hotpp.inference.PreparedInference`，保持原模型参数和物理输出，
@@ -14,7 +18,7 @@
 
 已有训练、数据转换、ASE/TorchScript 默认入口不自动切换到优化推理。
 新增架构不是对原已训练势的等价替换，也不能将其精度/速度与同权重优化混为一个倍数。
-本分支不修改相邻 PyDyn、GPUMD 或 DeepMD 仓库，不纳入 checkpoint、训练数据、缓存、日志和历史实验源码副本。
+原推理优化提交不修改相邻 PyDyn、GPUMD 或 DeepMD 仓库，不纳入本地 checkpoint、训练数据、缓存、日志和历史实验源码副本。
 这些本地材料继续保留在原位置；可合并内容集中于生产模块、独立回归检查和本报告。
 
 ## 2. 计算链与实际瓶颈
@@ -255,18 +259,18 @@ FP64 坐标与 int32 边输入 staging、非单位 scaling、移动坐标、输�
 python -m pytest unittests/test_inference.py unittests/test_stats_element_order.py unittests/test_transform.py unittests/test_spinmiao_extensions.py unittests/test_element_spin_radial.py -q
 ```
 
-本分支只涉及 8 个可合并文件：新增 `hotpp/inference.py`、`hotpp/layer/tensor_readout.py`、
+截至 `902c4fa` 的原推理优化提交只涉及 8 个可合并文件：新增 `hotpp/inference.py`、`hotpp/layer/tensor_readout.py`、
 `unittests/test_inference.py`、本报告，以及 `train.py`、`miao.py`、`readout.py`、`README.md` 的小范围接入。
 相对本轮开始前的实现，推理模块由 625 行精简为 564 行；原有生产文件中仅保留配置、构造和兼容导出的必要差异。
 本轮发现的两个测试假设已修正：原模型包含本来就冻结的参数，应比较前后标志；
 精简前后对照应使用相同 requires_grad 状态，不能把不同后端计算路径的舍入差当成改写误差。
 
-人工审查可使用：
+审查上述原推理优化提交可使用（之后的长程合并另见专项说明）：
 
 ```bash
-git diff --stat 0b8d88c..hotpp-fast
-git diff 0b8d88c..hotpp-fast -- hotpp
-git log --oneline 0b8d88c..hotpp-fast
+git diff --stat 0b8d88c..902c4fa
+git diff 0b8d88c..902c4fa -- hotpp
+git log --oneline 0b8d88c..902c4fa
 ```
 
 历史速度反映相应日期的实现和硬件，不自动视为清理后代码的重新测速。

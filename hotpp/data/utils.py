@@ -50,6 +50,7 @@ class AtomsDataset(Dataset, abc.ABC):
             "n_atoms": torch.tensor([len(atoms)], dtype=torch.long),
             "n_edges": torch.tensor([len(idx_i)], dtype=torch.long),
             "offset": torch.tensor(offset, dtype=EnvPara.FLOAT_PRECISION),
+            "cell": torch.tensor(atoms.get_cell().reshape(1, 3, 3), dtype=EnvPara.FLOAT_PRECISION),
         }
 
         if spin:
@@ -72,7 +73,7 @@ class AtomsDataset(Dataset, abc.ABC):
         if "forces" in properties:
             if "forces" not in atoms.info:
                 try:
-                    atoms.info["forces"] = atoms.get_forces()
+                    atoms.info["forces"] = atoms.get_forces(apply_constraint=False)
                 except:
                     pass
 
@@ -129,6 +130,8 @@ class AtomsDataset(Dataset, abc.ABC):
             "peratom_tensor": (len(atoms), dim, dim),
             "l3_tensor": (1, dim, dim, dim),
             "peratom_l3_tensor": (len(atoms), dim, dim, dim),
+            'charge'      : (len(atoms)),
+            'dipole_pme'  : (len(atoms), dim),
         }
         for key in properties:
             if key in atoms.info:

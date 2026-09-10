@@ -131,9 +131,7 @@ class DatasetParser:
             )
             return dataloader
         sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
-        print(
-            f"rank: {os.environ['RANK']} | Sampler len: {len(sampler)} | Dataset len: {len(dataset)}"
-        )
+        log.debug("Sampler len: %s | Dataset len: %s", len(sampler), len(dataset))
         if self.data_dict["batchType"] == "edge":
             batch_sampler = MaxEdgeSampler(sampler, batch_size=batch)
         elif self.data_dict["batchType"] == "node":

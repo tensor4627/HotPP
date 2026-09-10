@@ -13,6 +13,7 @@
 # Documentation
 * An overview of code documentation and tutorials for getting started with `HotPP` can be found [here](https://hotpp.readthedocs.io/en/latest/) folder.
 * Optional inference acceleration, tensor readouts, benchmarks, and merge review: [开发报告](docs/INFERENCE_DEVELOPMENT_REPORT_CN.md).
+* Ewald/PME long-range interactions and compatibility with fast inference: [长程合并说明](docs/LONG_RANGE_MERGE_CN.md).
 
 # Installation
 <span id= "using_pip"> </span>
@@ -89,7 +90,7 @@ source <your-path-to>/auto_complete.sh
 ## LAMMPS
 
 # Contributors
-HotPP is developed by Prof. Jian Sun's group at the School of Physics at Nanjing University.
+HotPP is developed by Prof. Jian Sun's group (https://sun.nju.edu.cn) at the School of Physics at Nanjing University.
 
 The contributors are:
 - Jian Sun

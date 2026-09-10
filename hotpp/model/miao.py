@@ -19,7 +19,8 @@ from ..layer.equivalent import (
     SelfInteractionLayer,
 )
 from ..utils import EnvPara, find_distances, _scatter_add, res_add, TensorAggregateOP
-
+from .ewald import Ewald
+from .pme import DifferentiablePME
 
 class UpdateNodeBlock(nn.Module):
     def __init__(
@@ -50,6 +51,7 @@ class UpdateNodeBlock(nn.Module):
             activate_fn=activate_fn, max_way=max_out_way, input_dim=output_dim
         )
         self.register_buffer("norm_factor", torch.tensor(norm_factor))
+
 
     def forward(
         self,
@@ -194,6 +196,7 @@ class MiaoNet(AtomicModule):
         std: float = 1.0,
         norm_factor: float = 1.0,
         tensor_readout: str = "none",
+        lr_method: Optional[str] = None,
     ):
         super().__init__()
         self.register_buffer("mean", torch.tensor(mean).float())
@@ -234,7 +237,26 @@ class MiaoNet(AtomicModule):
                 self.readout_layer = TensorInvariantReadout(
                     n_dim=hidden_nodes[-1], mode=tensor_readout, activate_fn=activate_fn,
                 )
-        # TensorAggregateOP.set_max(max(max_in_way), max(max_out_way), max(max_r_way))
+        if lr_method not in (None, "", "ewald", "pme"):
+            raise ValueError("lr_method must be empty, ewald or pme")
+        multipoles = "charge" in target_way or "dipole_pme" in target_way
+        if multipoles != bool(lr_method) or (multipoles and "site_energy" not in target_way):
+            raise ValueError("Long-range energy requires multipole targets and an Ewald/PME method")
+        self.lr_model = None
+        if lr_method == "ewald":
+            self.lr_model = Ewald(
+                    dl=1.0,
+                    sigma=1.0,
+                    exponent=1,
+                    compute_field=False,
+                    self_interaction=True,
+                )
+        elif lr_method == "pme":
+            self.lr_model = DifferentiablePME(
+                grid_space=0.28, alpha=[1 / (2**0.5 * 1.1069526756106463)],
+                interpolation_order=7, self_interaction=True,
+                norm_factor=1.0 / (2 * torch.pi),
+            )
 
     def calculate(
         self,
@@ -250,6 +272,22 @@ class MiaoNet(AtomicModule):
             output_tensors["site_energy"] = (
                 output_tensors["site_energy"] * self.std + self.mean
             )
+
+        charge = output_tensors.get("charge")
+        dipole = output_tensors.get("dipole_pme")
+        if "charge_p" in batch_data:
+            batch_data.pop("charge_p")
+        if "dipole_pme_p" in batch_data:
+            batch_data.pop("dipole_pme_p")
+        if charge is not None:
+            batch_data["charge_p"] = charge
+        if dipole is not None:
+            batch_data["dipole_pme_p"] = dipole
+        # hasattr also preserves loading of short-range pickles predating lr_model.
+        if hasattr(self, "lr_model"):
+            if self.lr_model is not None:
+                output_tensors["energy_lr"] = self.lr_model(batch_data).to(output_tensors["site_energy"].dtype)
+
         if "direct_forces" in output_tensors:
             output_tensors["direct_forces"] = output_tensors["direct_forces"] * self.std
         if "polar_diag" in output_tensors:
@@ -266,6 +304,7 @@ class MiaoNet(AtomicModule):
             output_tensors["peratom_tensor_offdiag"] = (
                 output_tensors["peratom_tensor_offdiag"] * self.std
             )
+
         return output_tensors
 
     def get_init_info(

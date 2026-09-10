@@ -48,15 +48,27 @@ def plot_prop(prop):
     )
     # rmse
     rmse = np.sqrt(np.mean((x - y) ** 2))
+    rmspe = 100 * rmse / (np.std(x) + 1e-12)
     mae = np.mean(np.abs(x - y))
     plt.text(
         0.85 * s + 0.15 * e,
         0.15 * s + 0.85 * e,
-        "RMSE: {:.4e}\nMAE: {:.4e}".format(rmse, mae),
+        "RMSPE: {:.4e}\nRMSE: {:.4e}\nMAE: {:.4e}".format(rmspe, rmse, mae),
         fontsize=14,
     )
     plt.savefig("{}.png".format(prop))
-    print(f"{prop:^12}: {rmse:.4e} {mae:.4e}")
+    print(f"{prop:^12}: {rmspe:.4e} {rmse:.4e} {mae:.4e}")
+    #rmse = np.sqrt(np.mean((x - y) ** 2))
+    #mae = np.mean(np.abs(x - y))
+    #plt.text(
+    #    0.85 * s + 0.15 * e,
+    #    0.15 * s + 0.85 * e,
+    #    "RMSE: {:.4e}\nMAE: {:.4e}".format(rmse, mae),
+    #    fontsize=14,
+    #)
+    #plt.savefig("{}.png".format(prop))
+    #print(f"{prop:^12}: {rmse:.4e} {mae:.4e}")
+
     return None
 
 

@@ -5,7 +5,8 @@ import pytorch_lightning as pl
 import torch
 import torch.nn.functional as F
 import logging
-
+import numpy as np
+from collections import defaultdict
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +69,36 @@ class LitAtomicModule(pl.LightningModule):
 
     def validation_step(self, batch, batch_idx):
         torch.set_grad_enabled(self.required_derivatives)
+        # if 'charge' in self.p_dict['Model']['longRange']:
+        #     batch_data = self.model(batch, self.p_dict["Train"]['targetProp'], create_graph=False)
+        #     atomic_number = batch_data['atomic_number'].detach().cpu().numpy()
+        #     charge = batch_data['charge_p'].detach().cpu().numpy()
+        #     charge_dict = defaultdict(list)
+        #     for z, q in zip(atomic_number, charge):
+        #         charge_dict[str(z)].append(q)
+        #     with open(f'validation_outputs_charge.txt', 'a') as f:
+        #         f.write(f'epoch: {self.current_epoch}|')
+        #         f.write(f'step: {self.trainer.global_step}|')
+        #         f.write(f'batch:{batch_idx}\n')
+        #         for i in charge_dict:
+        #             charge_dict[i] = np.array(charge_dict[i])
+        #             if len(charge_dict[i])>=20:
+        #                 charge_dict[i] = np.random.choice(charge_dict[i], size=20, replace=False)
+        #             f.write(f'{i}: {charge_dict[i]}\n')
+        #     siteenergy = batch_data['site_energy_p'].detch().cpu().numpy()
+        #     siteenergy_dict = defaultdict(list)
+        #     for z, e in zip(atomic_number, siteenergy):
+        #         siteenergy_dict[str(z)].append(e)
+        #     with open(f'validation_outputs_siteenergy.txt', 'a') as f:
+        #         f.write(f'epoch: {self.current_epoch}|')
+        #         f.write(f'step: {self.trainer.global_step}|')
+        #         f.write(f'batch:{batch_idx}\n')
+        #         for i in siteenergy_dict:
+        #             siteenergy_dict[i] = np.array(siteenergy_dict[i])
+        #             # if len(charge_dict[i])>=20:
+        #             # charge_dict[i] = np.random.choice(charge_dict[i], size=20, replace=False)
+        #             f.write(f'{i}: {siteenergy_dict[i]}\n')
+        # else:
         self.model(batch, self.p_dict["Train"]["targetProp"], create_graph=False)
         loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
         # 验证：全局聚合所有卡的结果（必须 sync_dist）

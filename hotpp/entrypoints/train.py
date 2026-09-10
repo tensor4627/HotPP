@@ -59,6 +59,7 @@ DefaultPara = {
         "meta": None,
     },
     "Model": {
+        "longRange": {"targetProp": [], "method": ""},
         "net": "miao",
         "shareRadialPara": False,
         "convMode": "node_j",
@@ -375,11 +376,30 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
     target_way = {}
     if (
         ("energy" in target)
+        or ("site_energy" in target)
         or ("forces" in target)
         or ("virial" in target)
+        or ("stress" in target)
         or ("spin_torques" in target)
     ):
         target_way["site_energy"] = 0
+
+    long_range = model_dict.get("longRange", {})
+    lr_targets = long_range.get("targetProp", [])
+    lr_method = long_range.get("method", "")
+    if lr_method not in ("", "ewald", "pme"):
+        raise ValueError("Model.longRange.method must be empty, ewald or pme")
+    if any(prop not in ("charge", "dipole") for prop in lr_targets):
+        raise ValueError("Model.longRange.targetProp supports charge and dipole")
+    if bool(lr_targets) != bool(lr_method):
+        raise ValueError("Long-range targets and method must be enabled together")
+    if lr_method and (model_dict["net"] != "miao" or "site_energy" not in target_way):
+        raise ValueError("Long-range interactions require an ordinary miao energy model")
+    if 'charge' in lr_targets:
+        target_way["charge"] = 0
+    if 'dipole' in lr_targets:
+        target_way["dipole_pme"] = 1
+
     if "dipole" in target:
         target_way["dipole"] = 1
     if "polarizability" in target:
@@ -428,6 +448,7 @@ def get_model(p_dict, elements, mean, ground_energy, std, n_neighbor):
             std=std,
             norm_factor=n_neighbor,
             tensor_readout=tensor_readout,
+            lr_method=lr_method,
         ).to(p_dict["device"])
     elif model_dict["net"] == "miaomiao":
         model = MiaoMiaoNet(

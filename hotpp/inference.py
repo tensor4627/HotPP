@@ -121,6 +121,11 @@ class _InferenceMiaoNet(MiaoNet):
 
 def _make_inference_variant(reference):
     """Return the validated algebraic rewrite as a frozen deep copy."""
+    if any(getattr(module, "lr_model", None) is not None for module in reference.modules()):
+        raise ValueError(
+            "PreparedInference does not support long-range Ewald/PME models; "
+            "use the eager model to include long-range energy, forces and virial"
+        )
     model = copy.deepcopy(reference)
     if hasattr(model, "models") and "main" in model.models:
         source = model.models["main"]

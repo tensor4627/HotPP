@@ -17,6 +17,8 @@ class AtomicModule(nn.Module):
         # Python binds them to the function and they persist across function calls.
         if properties is None:
             properties = ["energy"]
+        if "energy_lr" in batch_data:
+            batch_data.pop("energy_lr")
         required_derivatives = torch.jit.annotate(List[str], [])
         if "forces" in properties:
             required_derivatives.append("coordinate")
@@ -44,6 +46,12 @@ class AtomicModule(nn.Module):
             required_derivatives.append("si")
             batch_data["si"].requires_grad_()
         output_tensors = self.calculate(batch_data)
+        if "charge" in output_tensors:
+            batch_data["charge_p"] = output_tensors["charge"]
+        if "dipole_pme" in output_tensors:
+            batch_data["dipole_pme_p"] = output_tensors["dipole_pme"]
+        if "energy_lr" in output_tensors:
+            batch_data["energy_lr"] = output_tensors["energy_lr"]
         #######################################
         if "descriptor" in properties:
             batch_data["descriptor"] = output_tensors["node_info"]
@@ -116,10 +124,16 @@ class AtomicModule(nn.Module):
         if ("site_energy" in properties) or ("energies" in properties):
             batch_data["site_energy_p"] = site_energy
         if "energy" in properties:
-            batch_data["energy_p"] = _scatter_add(site_energy, batch_data["batch"])
+            if "energy_lr" in batch_data:
+                batch_data["energy_p"] = batch_data["energy_lr"] + _scatter_add(site_energy, batch_data["batch"])
+            else:
+                batch_data["energy_p"] = _scatter_add(site_energy, batch_data["batch"])
         if len(required_derivatives) > 0:
+            total_energy = site_energy.sum()
+            if "energy_lr" in output_tensors:
+                total_energy = total_energy + output_tensors["energy_lr"].sum()
             grads = torch.autograd.grad(
-                [site_energy.sum()],
+                [total_energy],
                 [batch_data[prop] for prop in required_derivatives],
                 create_graph=create_graph,
             )
@@ -166,13 +180,12 @@ class AtomicModule(nn.Module):
 class MultiAtomicModule(AtomicModule):
     def __init__(self, models: Dict[str, AtomicModule]) -> None:
         super().__init__()
-        self.target_way = None
+        self.target_way = {}
         for name, model in models.items():
-            if self.target_way is None:
-                self.target_way = model.target_way
-            assert (
-                self.target_way == model.target_way
-            ), f"{name} target way {model.target_way} is different from {self.target_way}"
+            for target, way in model.target_way.items():
+                if target in self.target_way and self.target_way[target] != way:
+                    raise ValueError(f"{name} has an inconsistent tensor rank for {target}")
+                self.target_way[target] = way
         self.models = nn.ModuleDict(models)
 
     def calculate(
@@ -187,6 +200,14 @@ class MultiAtomicModule(AtomicModule):
             output_tensors["site_energy"] = torch.zeros(
                 (n_atoms), dtype=batch_data["coordinate"].dtype, device=device
             )
+
+        #######################################
+        if 'charge' in self.target_way:
+            output_tensors['charge'] = torch.zeros((n_atoms), dtype=batch_data['coordinate'].dtype, device=device)
+        if 'dipole_pme' in self.target_way:
+            output_tensors['dipole_pme'] = torch.zeros((n_atoms, n_dim), dtype=batch_data['coordinate'].dtype, device=device)
+        #######################################
+
         if "direct_forces" in self.target_way:
             output_tensors["direct_forces"] = torch.zeros(
                 (n_atoms, n_dim), dtype=batch_data["coordinate"].dtype, device=device
@@ -240,8 +261,13 @@ class MultiAtomicModule(AtomicModule):
 
         for name, model in self.models.items():
             output_tensors_ = model.calculate(batch_data)
-            for target in self.target_way:
+            for target in model.target_way:
                 output_tensors[target] += output_tensors_[target]
+            if "energy_lr" in output_tensors_:
+                if "energy_lr" in output_tensors:
+                    output_tensors["energy_lr"] = output_tensors["energy_lr"] + output_tensors_["energy_lr"]
+                else:
+                    output_tensors["energy_lr"] = output_tensors_["energy_lr"]
             if "node_info" in output_tensors_:
                 output_tensors["node_info"] = torch.cat(
                     [output_tensors["node_info"], output_tensors_["node_info"]], dim=1

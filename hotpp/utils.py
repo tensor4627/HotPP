@@ -53,6 +53,8 @@ def add_scaling(
         batch_data["coordinate"] = torch.matmul(
             batch_data["coordinate"][:, None, :], batch_data["scaling"][idx_m]
         ).squeeze(1)
+        if "cell" in batch_data:
+            batch_data["cell"] = torch.matmul(batch_data["cell"], batch_data["scaling"])
         if "offset" in batch_data:
             batch_data["offset"] = torch.matmul(
                 batch_data["offset"][:, None, :],

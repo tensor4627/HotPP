@@ -7,3 +7,5 @@ from .model_interface import LitAtomicModule
 from .base import MultiAtomicModule
 from .repulsion import TwoBody
 from .ground_energy import GroundEnergy
+from .ewald import Ewald
+from .pme import DifferentiablePME
