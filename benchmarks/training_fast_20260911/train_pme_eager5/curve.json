@@ -1,0 +1,67 @@
+[
+  {
+    "epoch": 1,
+    "step": 158,
+    "train_seconds": 97.02824157299999,
+    "validation_seconds": 5.204847459000007,
+    "cumulative_train_seconds": 97.02824157299999,
+    "wall_seconds": 102.713803165,
+    "val_loss": 14.101570129394531,
+    "energy_rmse_eV_atom": 1.1739731920379557,
+    "forces_rmse_eV_A": 3.483358283239345,
+    "virial_rmse_eV_atom": 2.5620674829227212,
+    "peak_allocated_MiB": 524.849609375
+  },
+  {
+    "epoch": 2,
+    "step": 316,
+    "train_seconds": 68.88416418199998,
+    "validation_seconds": 3.829129232000014,
+    "cumulative_train_seconds": 165.91240575499995,
+    "wall_seconds": 175.474966064,
+    "val_loss": 12.096631050109863,
+    "energy_rmse_eV_atom": 0.9383903273559504,
+    "forces_rmse_eV_A": 3.305913831583194,
+    "virial_rmse_eV_atom": 1.6392494724267088,
+    "peak_allocated_MiB": 555.3330078125
+  },
+  {
+    "epoch": 3,
+    "step": 474,
+    "train_seconds": 69.91496816400002,
+    "validation_seconds": 3.742458983000006,
+    "cumulative_train_seconds": 235.82737391899997,
+    "wall_seconds": 249.17270552899998,
+    "val_loss": 9.048689842224121,
+    "energy_rmse_eV_atom": 0.7937073561324451,
+    "forces_rmse_eV_A": 2.885610397035343,
+    "virial_rmse_eV_atom": 0.6197280585765467,
+    "peak_allocated_MiB": 589.3369140625
+  },
+  {
+    "epoch": 4,
+    "step": 632,
+    "train_seconds": 70.04389760499998,
+    "validation_seconds": 3.934667167999976,
+    "cumulative_train_seconds": 305.87127152399995,
+    "wall_seconds": 323.1932039,
+    "val_loss": 4.1487040519714355,
+    "energy_rmse_eV_atom": 0.7446605682970108,
+    "forces_rmse_eV_A": 1.9283817749018235,
+    "virial_rmse_eV_atom": 0.6702102762403235,
+    "peak_allocated_MiB": 598.974609375
+  },
+  {
+    "epoch": 5,
+    "step": 790,
+    "train_seconds": 70.911993682,
+    "validation_seconds": 3.8675328940000213,
+    "cumulative_train_seconds": 376.78326520599995,
+    "wall_seconds": 398.014674151,
+    "val_loss": 4.096251010894775,
+    "energy_rmse_eV_atom": 0.7731586562820707,
+    "forces_rmse_eV_A": 1.912345869023323,
+    "virial_rmse_eV_atom": 0.6458871042938409,
+    "peak_allocated_MiB": 598.974609375
+  }
+]

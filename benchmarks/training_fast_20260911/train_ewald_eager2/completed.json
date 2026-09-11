@@ -1,0 +1,9 @@
+{
+  "epochs": 2,
+  "steps": 316,
+  "train_seconds": 52.13113767099999,
+  "validation_seconds": 2.6859599589999874,
+  "checkpoint_seconds": 0.08816387500000644,
+  "wall_seconds": 55.412880644,
+  "compiler_counters": {}
+}

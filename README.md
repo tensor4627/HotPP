@@ -86,6 +86,10 @@ source <your-path-to>/auto_complete.sh
 ``` -->
 
 # Interface
+Optional training acceleration and measured PME results are documented in
+[训练加速报告](docs/TRAINING_ACCELERATION_CN.md), with a
+[complete PME configuration](benchmarks/training_fast_20260911/best_pme_input.yaml).
+
 `HotPP` now support [ASE](https://wiki.fysik.dtu.dk/ase/ase/calculators/calculators.html#module-ase.calculators) and [lammps](https://www.lammps.org/). 
 ## ASE
 ## LAMMPS

@@ -1,0 +1,13 @@
+{
+  "epoch": 2,
+  "step": 316,
+  "train_seconds": 25.510992986999995,
+  "validation_seconds": 1.4267803559999948,
+  "cumulative_train_seconds": 52.13113767099999,
+  "wall_seconds": 55.310099783,
+  "val_loss": 12.517631530761719,
+  "energy_rmse_eV_atom": 0.9891655664432542,
+  "forces_rmse_eV_A": 3.332490288278273,
+  "virial_rmse_eV_atom": 2.033588357915361,
+  "peak_allocated_MiB": 389.94921875
+}

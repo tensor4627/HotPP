@@ -1,0 +1,55 @@
+{
+  "history": [
+    {
+      "step": 64,
+      "loss": 5.378940105438232,
+      "force_max": 0.001768041285686195,
+      "elapsed_s": 3.0269230560002143
+    },
+    {
+      "step": 128,
+      "loss": 4.6469902992248535,
+      "force_max": 0.16114771366119385,
+      "elapsed_s": 5.735061350000024
+    },
+    {
+      "step": 192,
+      "loss": 5.253292560577393,
+      "force_max": 3.3817992210388184,
+      "elapsed_s": 8.247834297000054
+    },
+    {
+      "step": 256,
+      "loss": 5.409786224365234,
+      "force_max": 9.086847305297852,
+      "elapsed_s": 10.759555183000202
+    },
+    {
+      "step": 320,
+      "loss": 1.6525561809539795,
+      "force_max": 5.970973968505859,
+      "elapsed_s": 13.198206407000043
+    },
+    {
+      "step": 384,
+      "loss": 4.707696437835693,
+      "force_max": 8.73193073272705,
+      "elapsed_s": 15.635537070000055
+    },
+    {
+      "step": 448,
+      "loss": 2.5235953330993652,
+      "force_max": 20.555938720703125,
+      "elapsed_s": 18.069533336000177
+    },
+    {
+      "step": 512,
+      "loss": 2.1928954124450684,
+      "force_max": 7.901589870452881,
+      "elapsed_s": 20.523264519000122
+    }
+  ],
+  "steps": 512,
+  "batch": 4,
+  "purpose": "train-only calibration state for numerical stress tests; not model selection or a production accuracy claim"
+}

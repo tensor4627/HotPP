@@ -1,0 +1,141 @@
+{
+  "arguments": {
+    "label": "train_eager50",
+    "mode": "none",
+    "optimizer": "auto",
+    "batch": 16,
+    "epochs": 50,
+    "workers": 0,
+    "pin": false,
+    "cache": "ordinary",
+    "method": "",
+    "long_range": false,
+    "compile_mode": "default"
+  },
+  "initial_weights_sha256": "ed56d691397fd62ab27f15662f43f3d2b8f15f1d3d22ba138173b90035b48d5f",
+  "config": {
+    "workDir": "/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/train_eager50",
+    "seed": 20260910,
+    "device": "cuda",
+    "precision": "float",
+    "strategy": "auto",
+    "Data": {
+      "path": "/mnt/d/data/software/pydyn/benchmarks/hotpp_gan_nep_like_20260906/data",
+      "trainBatch": 16,
+      "testBatch": 16,
+      "std": "force",
+      "mean": null,
+      "groundEnergy": null,
+      "nNeighbor": null,
+      "elements": null,
+      "numWorkers": 0,
+      "pinMemory": false,
+      "persistentWorkers": false,
+      "prefetchFactor": 2,
+      "batchType": "structure",
+      "meta": "/mnt/d/data/software/hotpp/benchmarks/dpa4c_readout_20260910/metadata.yaml",
+      "type": "pt",
+      "trainSet": "train.pt",
+      "testSet": "valid.pt"
+    },
+    "Model": {
+      "longRange": {
+        "targetProp": [],
+        "method": ""
+      },
+      "net": "miao",
+      "shareRadialPara": false,
+      "convMode": "node_j",
+      "eleMode": "none",
+      "updateEdge": "no_update",
+      "activateFn": "silu",
+      "nEmbedding": 16,
+      "nLayer": 1,
+      "maxRWay": 2,
+      "maxMWay": 2,
+      "maxOutWay": 2,
+      "tensorReadout": "dpa4c",
+      "maxNBody": 3,
+      "nHidden": 16,
+      "targetWay": {
+        "0": "site_energy"
+      },
+      "CutoffLayer": {
+        "type": "poly",
+        "p": 5
+      },
+      "RadialLayer": {
+        "type": "besselMLP",
+        "nBasis": 8,
+        "nHidden": [
+          16,
+          16
+        ],
+        "activateFn": "silu"
+      },
+      "Repulsion": 0,
+      "Spin": false,
+      "SpinPairBasis": {
+        "includeP0": false
+      },
+      "SpinSelfHead": {
+        "enable": false,
+        "useNodeInfo": true,
+        "nHidden": [
+          64,
+          64
+        ],
+        "zeroInit": true
+      }
+    },
+    "Train": {
+      "acceleration": {
+        "mode": "none",
+        "compileMode": "default",
+        "longRange": false
+      },
+      "maxEpoch": 50,
+      "maxStep": 10000000,
+      "allowMissing": true,
+      "huberDelta": -1.0,
+      "targetProp": [
+        "energy",
+        "forces",
+        "virial"
+      ],
+      "weight": [
+        0.5,
+        1.0,
+        0.2
+      ],
+      "forceScale": 0.0,
+      "evalStepInterval": 1.0,
+      "evalEpochInterval": 1,
+      "logInterval": 20,
+      "saveStart": 1000,
+      "evalTest": false,
+      "gradClip": 10.0,
+      "Optimizer": {
+        "type": "AdamW",
+        "amsGrad": true,
+        "weightDecay": 0.0,
+        "learningRate": 0.001,
+        "implementation": "auto"
+      },
+      "LrScheduler": {
+        "type": "reduceOnPlateau",
+        "lrFactor": 0.5,
+        "patience": 50
+      },
+      "emaDecay": 0.0,
+      "warmupSteps": 1000
+    },
+    "cutoff": 5.0
+  },
+  "source_sha256": {
+    "hotpp/training.py": "85069ba0c90dcbcbba1b9245937ef24df5ac0f542ebe347103aceaae23eae6fa",
+    "hotpp/training_long_range.py": "16855c2ea9071128bd8a05ef9d363fb69292f6cadcaa38d5f26c080f783a4dbf",
+    "hotpp/model/model_interface.py": "e5734ae1f9c5fe6c4a48c4e171a7c35930f720076b26444aa94f729c96908b54",
+    "/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/train_compare.py": "8aee1a6dd6238ea4d061516fe4126bf84a0f77d1e71e4599af9af717577a11bc"
+  }
+}

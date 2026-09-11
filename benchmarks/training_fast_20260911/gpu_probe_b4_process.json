@@ -1,0 +1,31 @@
+{
+  "command": [
+    "python",
+    "benchmarks/training_fast_20260911/probe.py",
+    "--device",
+    "cuda",
+    "--batch",
+    "4",
+    "--modes",
+    "eager",
+    "layout",
+    "func",
+    "func_compile"
+  ],
+  "started": 1789112468.7419832,
+  "gpu_gate": [
+    {
+      "time": 1789112468.8093174,
+      "reading": "2026/09/11 15:41:08.797, 1, 1715"
+    },
+    {
+      "time": 1789112507.0819936,
+      "reading": "2026/09/11 15:41:47.069, 7, 1715"
+    }
+  ],
+  "status": "complete",
+  "pid": 431,
+  "worker_started": 1789112507.0876367,
+  "exit_code": 0,
+  "finished": 1789112613.4455986
+}

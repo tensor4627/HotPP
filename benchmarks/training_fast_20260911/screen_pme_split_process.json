@@ -1,0 +1,39 @@
+{
+  "command": [
+    "env",
+    "TORCH_LOGS=recompiles",
+    "python",
+    "benchmarks/training_fast_20260911/pme_split_candidate.py",
+    "screen.py",
+    "--method",
+    "pme",
+    "--batch",
+    "4",
+    "--repeat",
+    "6",
+    "--checkpoint",
+    "benchmarks/training_fast_20260911/train_pme_eager5/best.pt",
+    "--variant-source",
+    "benchmarks/training_fast_20260911/pme_split_candidate.py",
+    "--modes",
+    "eager",
+    "lr_compile",
+    "eager"
+  ],
+  "started": 1789121275.8575304,
+  "gpu_gate": [
+    {
+      "time": 1789121275.944881,
+      "reading": "2026/09/11 18:07:55.932, 2, 1606"
+    },
+    {
+      "time": 1789121314.6934605,
+      "reading": "2026/09/11 18:08:34.682, 9, 1596"
+    }
+  ],
+  "status": "complete",
+  "pid": 440,
+  "worker_started": 1789121314.698155,
+  "exit_code": 0,
+  "finished": 1789121516.3070266
+}

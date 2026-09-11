@@ -1,0 +1,29 @@
+{
+  "epochs": 2,
+  "steps": 316,
+  "train_seconds": 29.735332596000006,
+  "validation_seconds": 2.8418707330000075,
+  "checkpoint_seconds": 0.0749448049999728,
+  "wall_seconds": 33.11242810600001,
+  "compiler_counters": {
+    "unimplemented": {},
+    "stats": {
+      "calls_captured": 515,
+      "unique_graphs": 1
+    },
+    "inductor": {
+      "triton_bundler_load_static_autotuner": 204,
+      "async_compile_cache_miss": 615,
+      "async_compile_cache_hit": 409,
+      "pattern_matcher_count": 3,
+      "pattern_matcher_nodes": 5,
+      "extern_calls": 146,
+      "fxgraph_cache_hit": 2
+    },
+    "aot_autograd": {
+      "total": 1,
+      "autograd_cache_hit": 1,
+      "ok": 1
+    }
+  }
+}

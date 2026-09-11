@@ -1,0 +1,26 @@
+{
+  "command": [
+    "python",
+    "benchmarks/training_fast_20260911/train_compare.py",
+    "--label",
+    "train_eager50",
+    "--epochs",
+    "50"
+  ],
+  "started": 1789114929.8388553,
+  "gpu_gate": [
+    {
+      "time": 1789114929.8809383,
+      "reading": "2026/09/11 16:22:09.871, 9, 1675"
+    },
+    {
+      "time": 1789114968.504971,
+      "reading": "2026/09/11 16:22:48.493, 9, 1671"
+    }
+  ],
+  "status": "complete",
+  "pid": 988,
+  "worker_started": 1789114968.510212,
+  "exit_code": 0,
+  "finished": 1789115255.7573931
+}

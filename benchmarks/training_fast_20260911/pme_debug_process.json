@@ -1,0 +1,22 @@
+{
+  "command": [
+    "python",
+    "benchmarks/training_fast_20260911/pme_debug.py"
+  ],
+  "started": 1789118819.7826636,
+  "gpu_gate": [
+    {
+      "time": 1789118819.8671966,
+      "reading": "2026/09/11 17:26:59.854, 2, 1621"
+    },
+    {
+      "time": 1789118855.936379,
+      "reading": "2026/09/11 17:27:35.924, 9, 1611"
+    }
+  ],
+  "status": "complete",
+  "pid": 438,
+  "worker_started": 1789118855.9425147,
+  "exit_code": 0,
+  "finished": 1789118897.7726045
+}

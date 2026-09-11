@@ -1,0 +1,26 @@
+{
+  "command": [
+    "python",
+    "benchmarks/training_fast_20260911/lr_fit_pair.py",
+    "--method",
+    "ewald",
+    "--epochs",
+    "2"
+  ],
+  "started": 1789117145.9669812,
+  "gpu_gate": [
+    {
+      "time": 1789117146.058835,
+      "reading": "2026/09/11 16:59:06.045, 2, 1745"
+    },
+    {
+      "time": 1789117184.712717,
+      "reading": "2026/09/11 16:59:44.700, 3, 1852"
+    }
+  ],
+  "status": "complete",
+  "pid": 441,
+  "worker_started": 1789117184.7215743,
+  "exit_code": 0,
+  "finished": 1789117329.1937788
+}

@@ -1,0 +1,80 @@
+workDir: /mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/cli_smoke_pme_r2
+cutoff: 5.0
+seed: 20260911
+device: cuda
+precision: float
+strategy: auto
+Data:
+  type: pt
+  path: /mnt/d/data/software/hotpp/benchmarks/training_fast_20260911
+  trainSet: train_with_cells.pt
+  testSet: valid_with_cells.pt
+  trainBatch: 16
+  testBatch: 16
+  numWorkers: 0
+  pinMemory: true
+  batchType: structure
+  meta: /mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/metadata.yaml
+Model:
+  net: miao
+  shareRadialPara: false
+  convMode: node_j
+  eleMode: none
+  updateEdge: no_update
+  nEmbedding: 16
+  nLayer: 1
+  nHidden: 16
+  maxRWay: 2
+  maxOutWay: 2
+  activateFn: silu
+  Repulsion: 0
+  CutoffLayer:
+    type: poly
+    p: 5
+  RadialLayer:
+    type: besselMLP
+    nBasis: 8
+    nHidden:
+    - 16
+    - 16
+    activateFn: silu
+  tensorReadout: dpa4c
+  longRange:
+    method: pme
+    targetProp:
+    - charge
+    - dipole
+Train:
+  warmupSteps: 1000
+  gradClip: 10.0
+  allowMissing: true
+  huberDelta: -1.0
+  targetProp:
+  - energy
+  - forces
+  - virial
+  weight:
+  - 0.5
+  - 1.0
+  - 0.2
+  maxEpoch: 1
+  maxStep: 1000
+  logInterval: 20
+  evalEpochInterval: 1
+  evalStepInterval: 0.5
+  evalTest: false
+  Optimizer:
+    type: AdamW
+    amsGrad: true
+    weightDecay: 0.0
+    learningRate: 0.001
+    implementation: fused
+  LrScheduler:
+    type: reduceOnPlateau
+    lrFactor: 0.5
+    patience: 50
+  emaDecay: 0.0
+  acceleration:
+    mode: compile
+    compileMode: default
+    longRange: true

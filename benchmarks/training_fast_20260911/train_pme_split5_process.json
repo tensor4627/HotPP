@@ -1,0 +1,38 @@
+{
+  "command": [
+    "env",
+    "TORCH_LOGS=recompiles",
+    "TORCHINDUCTOR_CACHE_DIR=/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/pme_cold_split/inductor",
+    "TRITON_CACHE_DIR=/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/pme_cold_split/triton",
+    "python",
+    "benchmarks/training_fast_20260911/train_compare.py",
+    "--label",
+    "train_pme_split5",
+    "--method",
+    "pme",
+    "--epochs",
+    "5",
+    "--mode",
+    "compile",
+    "--long-range",
+    "--optimizer",
+    "fused",
+    "--pin"
+  ],
+  "started": 1789121848.189211,
+  "gpu_gate": [
+    {
+      "time": 1789121848.2801344,
+      "reading": "2026/09/11 18:17:28.268, 2, 1607"
+    },
+    {
+      "time": 1789121887.0355945,
+      "reading": "2026/09/11 18:18:07.022, 8, 1607"
+    }
+  ],
+  "status": "complete",
+  "pid": 441,
+  "worker_started": 1789121887.0407739,
+  "exit_code": 0,
+  "finished": 1789122182.4677289
+}

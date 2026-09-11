@@ -1,0 +1,28 @@
+[
+  {
+    "epoch": 1,
+    "step": 158,
+    "train_seconds": 27.172542574000005,
+    "validation_seconds": 1.6169955329999937,
+    "cumulative_train_seconds": 27.172542574000005,
+    "wall_seconds": 29.19583028400001,
+    "val_loss": 13.395668029785156,
+    "energy_rmse_eV_atom": 1.1919995092858915,
+    "forces_rmse_eV_A": 3.3813010111813266,
+    "virial_rmse_eV_atom": 2.5739966765680258,
+    "peak_allocated_MiB": 509.15478515625
+  },
+  {
+    "epoch": 2,
+    "step": 316,
+    "train_seconds": 2.5627900220000015,
+    "validation_seconds": 1.2248752000000138,
+    "cumulative_train_seconds": 29.735332596000006,
+    "wall_seconds": 33.02800158000002,
+    "val_loss": 12.517630577087402,
+    "energy_rmse_eV_atom": 0.9891655998655501,
+    "forces_rmse_eV_A": 3.3324902041107185,
+    "virial_rmse_eV_atom": 2.0335870637842963,
+    "peak_allocated_MiB": 536.8212890625
+  }
+]

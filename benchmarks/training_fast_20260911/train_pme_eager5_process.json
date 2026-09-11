@@ -1,0 +1,28 @@
+{
+  "command": [
+    "python",
+    "benchmarks/training_fast_20260911/train_compare.py",
+    "--label",
+    "train_pme_eager5",
+    "--method",
+    "pme",
+    "--epochs",
+    "5"
+  ],
+  "started": 1789117650.362334,
+  "gpu_gate": [
+    {
+      "time": 1789117650.4408443,
+      "reading": "2026/09/11 17:07:30.429, 2, 1733"
+    },
+    {
+      "time": 1789117689.100998,
+      "reading": "2026/09/11 17:08:09.089, 9, 1736"
+    }
+  ],
+  "status": "complete",
+  "pid": 444,
+  "worker_started": 1789117689.1070445,
+  "exit_code": 0,
+  "finished": 1789118141.5810606
+}

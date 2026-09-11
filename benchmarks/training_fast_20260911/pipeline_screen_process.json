@@ -1,0 +1,22 @@
+{
+  "command": [
+    "python",
+    "benchmarks/training_fast_20260911/pipeline_screen.py"
+  ],
+  "started": 1789115269.6087263,
+  "gpu_gate": [
+    {
+      "time": 1789115269.6718538,
+      "reading": "2026/09/11 16:27:49.660, 2, 1657"
+    },
+    {
+      "time": 1789115308.1529856,
+      "reading": "2026/09/11 16:28:28.142, 1, 1657"
+    }
+  ],
+  "status": "complete",
+  "pid": 1011,
+  "worker_started": 1789115308.15857,
+  "exit_code": 0,
+  "finished": 1789115492.427382
+}

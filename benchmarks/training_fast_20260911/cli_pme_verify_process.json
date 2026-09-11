@@ -1,0 +1,27 @@
+{
+  "command": [
+    "env",
+    "TORCHINDUCTOR_CACHE_DIR=/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/pme_cold_split/inductor",
+    "TRITON_CACHE_DIR=/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/pme_cold_split/triton",
+    "python",
+    "benchmarks/training_fast_20260911/cli_smoke.py",
+    "--method",
+    "pme"
+  ],
+  "started": 1789132033.1003702,
+  "gpu_gate": [
+    {
+      "time": 1789132033.1971486,
+      "reading": "2026/09/11 21:07:13.183, 1, 1610"
+    },
+    {
+      "time": 1789132072.1841347,
+      "reading": "2026/09/11 21:07:52.170, 2, 1612"
+    }
+  ],
+  "status": "failed",
+  "pid": 436,
+  "worker_started": 1789132072.1895578,
+  "exit_code": 1,
+  "finished": 1789132091.9778807
+}

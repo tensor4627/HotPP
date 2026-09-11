@@ -1,0 +1,173 @@
+"""Split PME/NN chain rule candidate: two NN passes per complete batch.
+
+PME evaluates energy and explicit geometry/multipole derivatives per original
+mesh group. A full-batch NN VJP combines the multipole derivatives with short-
+range forces. Each compiled boundary needs only one outer autograd backward.
+"""
+import torch
+from torch import nn
+from hotpp.training import TrainingRuntime as OriginalRuntime, TrainingPredictions, training_layout, _compiler_source_location_compat
+from hotpp.training_long_range import BatchedLongRange
+from hotpp.model.pme import DifferentiablePME
+
+
+def physical_inputs(batch, strain):
+    data = dict(batch)
+    if strain:
+        scaling = data['scaling']
+        data['coordinate'] = torch.matmul(batch['coordinate'][:,None,:], scaling[data['batch']]).squeeze(1)
+        data['offset'] = torch.matmul(batch['offset'][:,None,:], scaling[data['batch'][data['idx_i']]]).squeeze(1)
+        data['cell'] = batch['cell'] @ scaling
+    return data
+
+
+class Multipoles(nn.Module):
+    def __init__(self, main, strain):
+        super().__init__()
+        self.main, self.strain = main, strain
+
+    def forward(self, batch):
+        data = physical_inputs(batch, self.strain)
+        nodes, edges = self.main.get_init_info(data)
+        for block in self.main.en_equivalent_blocks:
+            nodes, edges = block(nodes, edges, data)
+        head = self.main.multipole_readout if self.main.multipole_readout is not None else self.main.readout_layer
+        output = head(nodes, data)
+        q = output.get('charge', data['coordinate'].new_zeros(data['coordinate'].shape[0]))
+        d = output.get('dipole_pme', torch.zeros_like(data['coordinate']))
+        return q, d
+
+
+class ExplicitPME(nn.Module):
+    def __init__(self, part, charge, dipole, strain):
+        super().__init__()
+        self.part, self.charge, self.dipole, self.strain = part, charge, dipole, strain
+
+    def energy(self, coordinate, scaling, q, d, inputs):
+        data = dict(inputs)
+        if self.strain:
+            data['coordinate'] = torch.matmul(inputs['coordinate'][:,None,:], scaling[data['batch']]).squeeze(1) + coordinate
+            data['cell'] = inputs['cell'] @ scaling
+        else:
+            data['coordinate'] = coordinate
+        if self.charge:
+            data['charge_p'] = q
+        if self.dipole:
+            data['dipole_pme_p'] = d
+        energy = self.part(data)
+        return energy.sum(), energy
+
+    def forward(self, batch, q, d):
+        coordinate = torch.zeros_like(batch['coordinate']) if self.strain else batch['coordinate']
+        scaling = batch.get('scaling', torch.eye(3,device=coordinate.device,dtype=coordinate.dtype)[None].expand(batch['n_atoms'].shape[0],3,3))
+        gradients, energy = torch.func.grad(self.energy, argnums=(0,1,2,3), has_aux=True)(coordinate, scaling, q, d, batch)
+        return energy, -gradients[0], -gradients[1], gradients[2], gradients[3]
+
+
+class NeuralResponse(TrainingPredictions):
+    def energy(self, coordinate, scaling, inputs):
+        data = dict(inputs)
+        if self.strain:
+            data['coordinate'] = torch.matmul(inputs['coordinate'][:,None,:], scaling[data['batch']]).squeeze(1) + coordinate
+            data['offset'] = torch.matmul(inputs['offset'][:,None,:], scaling[data['batch'][data['idx_i']]]).squeeze(1)
+            data['cell'] = inputs['cell'] @ scaling
+        else:
+            data['coordinate'] = coordinate
+        output = self.model.calculate(data)
+        site = output['site_energy']
+        energy = site.new_zeros(inputs['n_atoms'].shape[0]).index_add(0, inputs['batch'], site)
+        total = site.sum()
+        # These coefficients are held fixed only for the inner spatial VJP.
+        # The outer parameter backward differentiates through them and through
+        # the first NN pass, including the PME multipole Hessian terms.
+        if 'charge' in output:
+            total = total + (output['charge'] * inputs['_lr_dq']).sum()
+        if 'dipole_pme' in output:
+            total = total + (output['dipole_pme'] * inputs['_lr_dd']).sum()
+        return total, energy
+
+
+class SplitPMERuntime:
+    def __init__(self, model, properties, loss_calculator, mode='functional', compile_mode='default', **unused):
+        self.model = training_layout(model)
+        main = self.model.models['main'] if hasattr(self.model, 'models') else self.model
+        part = BatchedLongRange(main.lr_model)
+        main.lr_model = None
+        self.long_range = [part]
+        self.properties, self.loss_calculator, self.mode = list(properties), loss_calculator, mode
+        self.strain = 'virial' in properties or 'stress' in properties
+        self.response = NeuralResponse(self.model, properties, separate_energy_bias=True)
+        self.multipoles = Multipoles(main, self.strain)
+        self.pme = ExplicitPME(part, 'charge' in main.target_way, 'dipole_pme' in main.target_way, self.strain)
+        if mode == 'compile':
+            _compiler_source_location_compat()
+            self.response = torch.compile(self.response,dynamic=True,fullgraph=True,mode=compile_mode)
+            self.multipoles = torch.compile(self.multipoles,dynamic=True,fullgraph=True,mode=compile_mode)
+            self.pme = torch.compile(self.pme,dynamic=True,fullgraph=True,mode=compile_mode)
+
+    def calculate(self, batch):
+        data = dict(batch)
+        part = self.long_range[0]
+        part.prepare(dict(data,cell=data['cell']@data['scaling']) if self.strain else data)
+        q, d = self.multipoles(data)
+        total_e = data['coordinate'].new_zeros(data['n_atoms'].shape[0], dtype=torch.float64)
+        total_f = torch.zeros_like(data['coordinate'])
+        total_v = torch.zeros_like(data['cell'])
+        total_q, total_d = torch.zeros_like(q), torch.zeros_like(d)
+        for mesh, ids, atom_ids, local_batch in part.plan[1]:
+            group = {key:data[key][ids] for key in ('cell','scaling','n_atoms') if key in data}
+            group.update(coordinate=data['coordinate'][atom_ids], batch=local_batch)
+            mesh.bind(group)
+            energy, force, virial, dq, dd = self.pme(group, q[atom_ids], d[atom_ids])
+            total_e = total_e.index_copy(0,ids,energy)
+            total_f = total_f.index_copy(0,atom_ids,force)
+            total_v = total_v.index_copy(0,ids,virial)
+            total_q = total_q.index_copy(0,atom_ids,dq)
+            total_d = total_d.index_copy(0,atom_ids,dd)
+        data.update(_lr_dq=total_q, _lr_dd=total_d)
+        predictions = self.response(data)
+        if 'energy' in self.properties:
+            predictions['energy_p'] = predictions['energy_p'] + total_e.to(predictions['energy_p'].dtype)
+        if 'forces' in self.properties:
+            predictions['forces_p'] = predictions['forces_p'] + total_f
+        if 'virial' in self.properties:
+            predictions['virial_p'] = predictions['virial_p'] + total_v
+        if 'stress' in self.properties:
+            predictions['stress_p'] = predictions['stress_p'] - total_v/data['volume'][:,None,None]
+        self.last_predictions = {key:value.detach() for key,value in predictions.items()}
+        data.update(predictions)
+        return self.loss_calculator.get_loss(data,verbose=True)
+
+    def __call__(self, batch):
+        if self.mode == 'compile':
+            from torch.fx.experimental import _config as symbolic_config
+            with symbolic_config.patch(use_duck_shape=False):
+                return self.calculate(batch)
+        return self.calculate(batch)
+
+
+def select_runtime(model, properties, loss_calculator, mode='layout', compile_mode='default', long_range=False):
+    main = model.models['main'] if hasattr(model,'models') else model
+    if long_range and mode in ('functional','compile') and isinstance(main.lr_model,DifferentiablePME):
+        return SplitPMERuntime(model,properties,loss_calculator,mode,compile_mode)
+    return OriginalRuntime(model,properties,loss_calculator,mode,compile_mode,long_range)
+
+
+def activate():
+    import hotpp.training as module
+    module.TrainingRuntime = select_runtime
+
+
+if __name__ == '__main__':
+    import runpy
+    import sys
+    from pathlib import Path
+    from pme_split_candidate import activate as activate_named_module
+    activate_named_module()
+    if sys.argv[1] == 'cpu':
+        import pytest
+        raise SystemExit(pytest.main(['unittests/test_training_acceleration.py','-k','pme and not cuda','-q',
+            '--junitxml=benchmarks/training_fast_20260911/cpu_pme_split.xml']))
+    target = Path(__file__).with_name(sys.argv.pop(1))
+    sys.argv[0] = str(target)
+    runpy.run_path(str(target),run_name='__main__')

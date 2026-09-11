@@ -38,6 +38,12 @@ class LitAtomicModule(pl.LightningModule):
         results = self.model(batch_data, properties, create_graph)
         return results
 
+    def on_fit_start(self):
+        # A previous Trainer may have moved the owner to CPU during teardown.
+        # Rebuild borrowed buffers/compiled state after this fit's placement.
+        if hasattr(self, "_training_runtime"):
+            del self._training_runtime
+
     def get_loss_calculator(self):
         train_dict = self.p_dict["Train"]
         target = train_dict["targetProp"]
@@ -59,8 +65,22 @@ class LitAtomicModule(pl.LightningModule):
                 return Loss(weights, loss_fn=F.mse_loss)
 
     def training_step(self, batch, batch_idx):
-        self.model(batch, self.p_dict["Train"]["targetProp"])
-        loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
+        acceleration = self.p_dict["Train"].get("acceleration", {})
+        mode = acceleration.get("mode", "none")
+        if mode == "none":
+            self.model(batch, self.p_dict["Train"]["targetProp"])
+            loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
+        else:
+            if not hasattr(self, "_training_runtime"):
+                from ..training import TrainingRuntime
+                # The runtime shares this model's tensors, but is not another
+                # registered child: checkpoints retain the original key paths.
+                object.__setattr__(self, "_training_runtime", TrainingRuntime(
+                    self.model, self.p_dict["Train"]["targetProp"], self.loss_calculator,
+                    mode=mode, compile_mode=acceleration.get("compileMode", "default"),
+                    long_range=acceleration.get("longRange", False),
+                ))
+            loss, loss_dict = self._training_runtime(batch)
         # 训练：只记录当前 step 当前卡的值（实时显示，不跨卡同步）
         self.log("train_loss", loss, on_step=True, on_epoch=False)
         for prop in loss_dict:
@@ -186,6 +206,17 @@ class LitAtomicModule(pl.LightningModule):
             lr=opt_dict["learningRate"],
             amsgrad=opt_dict["amsGrad"],
         )
+
+        implementation = opt_dict.get("implementation", "auto")
+        if implementation == "fused":
+            param_options["fused"] = True
+        elif implementation == "foreach":
+            param_options["foreach"] = True
+        elif implementation == "single":
+            param_options["foreach"] = False
+            param_options["fused"] = False
+        elif implementation != "auto":
+            raise ValueError("Optimizer implementation must be auto, single, foreach or fused")
 
         if opt_dict["type"] == "Adam":
             return torch.optim.Adam(**param_options)

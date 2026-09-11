@@ -1,0 +1,40 @@
+{
+  "command": [
+    "env",
+    "TORCH_LOGS=recompiles",
+    "python",
+    "benchmarks/training_fast_20260911/pme_metric_candidate.py",
+    "screen.py",
+    "--method",
+    "pme",
+    "--batch",
+    "4",
+    "--repeat",
+    "4",
+    "--checkpoint",
+    "benchmarks/training_fast_20260911/train_pme_eager5/best.pt",
+    "--variant-source",
+    "benchmarks/training_fast_20260911/pme_metric_candidate.py",
+    "--modes",
+    "eager",
+    "lr_layout",
+    "lr_compile",
+    "eager"
+  ],
+  "started": 1789120397.776961,
+  "gpu_gate": [
+    {
+      "time": 1789120397.852385,
+      "reading": "2026/09/11 17:53:17.841, 2, 1610"
+    },
+    {
+      "time": 1789120436.583076,
+      "reading": "2026/09/11 17:53:56.571, 9, 1610"
+    }
+  ],
+  "status": "complete",
+  "pid": 437,
+  "worker_started": 1789120436.5886848,
+  "exit_code": 0,
+  "finished": 1789120612.879444
+}

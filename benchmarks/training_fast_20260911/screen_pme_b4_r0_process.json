@@ -1,0 +1,32 @@
+{
+  "command": [
+    "python",
+    "benchmarks/training_fast_20260911/screen.py",
+    "--method",
+    "pme",
+    "--batch",
+    "4",
+    "--repeat",
+    "0",
+    "--modes",
+    "eager",
+    "lr_layout",
+    "eager"
+  ],
+  "started": 1789116872.586168,
+  "gpu_gate": [
+    {
+      "time": 1789116872.677159,
+      "reading": "2026/09/11 16:54:32.663, 2, 1736"
+    },
+    {
+      "time": 1789116911.3176343,
+      "reading": "2026/09/11 16:55:11.306, 9, 1735"
+    }
+  ],
+  "status": "complete",
+  "pid": 437,
+  "worker_started": 1789116911.3235598,
+  "exit_code": 0,
+  "finished": 1789116990.53439
+}

@@ -1,0 +1,151 @@
+{
+  "arguments": {
+    "label": "train_ewald_fast2",
+    "mode": "compile",
+    "optimizer": "fused",
+    "batch": 16,
+    "epochs": 2,
+    "workers": 0,
+    "pin": true,
+    "cache": "ordinary",
+    "method": "ewald",
+    "long_range": true,
+    "compile_mode": "default"
+  },
+  "initial_weights_sha256": "5122945c70bfdc3c6e7643322e2f651968aecbcfec308634eab423d561c9b540",
+  "config": {
+    "workDir": "/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/train_ewald_fast2",
+    "seed": 20260910,
+    "device": "cuda",
+    "precision": "float",
+    "strategy": "auto",
+    "Data": {
+      "path": "/mnt/d/data/software/pydyn/benchmarks/hotpp_gan_nep_like_20260906/data",
+      "trainBatch": 16,
+      "testBatch": 16,
+      "std": "force",
+      "mean": null,
+      "groundEnergy": null,
+      "nNeighbor": null,
+      "elements": null,
+      "numWorkers": 0,
+      "pinMemory": true,
+      "persistentWorkers": false,
+      "prefetchFactor": 2,
+      "batchType": "structure",
+      "meta": "/mnt/d/data/software/hotpp/benchmarks/dpa4c_readout_20260910/metadata.yaml",
+      "type": "pt",
+      "trainSet": "train.pt",
+      "testSet": "valid.pt"
+    },
+    "Model": {
+      "longRange": {
+        "method": "ewald",
+        "targetProp": [
+          "charge",
+          "dipole"
+        ]
+      },
+      "net": "miao",
+      "shareRadialPara": false,
+      "convMode": "node_j",
+      "eleMode": "none",
+      "updateEdge": "no_update",
+      "activateFn": "silu",
+      "nEmbedding": 16,
+      "nLayer": 1,
+      "maxRWay": 2,
+      "maxMWay": 2,
+      "maxOutWay": 2,
+      "tensorReadout": "dpa4c",
+      "maxNBody": 3,
+      "nHidden": 16,
+      "targetWay": {
+        "0": "site_energy"
+      },
+      "CutoffLayer": {
+        "type": "poly",
+        "p": 5
+      },
+      "RadialLayer": {
+        "type": "besselMLP",
+        "nBasis": 8,
+        "nHidden": [
+          16,
+          16
+        ],
+        "activateFn": "silu"
+      },
+      "Repulsion": 0,
+      "Spin": false,
+      "SpinPairBasis": {
+        "includeP0": false
+      },
+      "SpinSelfHead": {
+        "enable": false,
+        "useNodeInfo": true,
+        "nHidden": [
+          64,
+          64
+        ],
+        "zeroInit": true
+      }
+    },
+    "Train": {
+      "acceleration": {
+        "mode": "compile",
+        "compileMode": "default",
+        "longRange": true
+      },
+      "maxEpoch": 2,
+      "maxStep": 10000000,
+      "allowMissing": true,
+      "huberDelta": -1.0,
+      "targetProp": [
+        "energy",
+        "forces",
+        "virial"
+      ],
+      "weight": [
+        0.5,
+        1.0,
+        0.2
+      ],
+      "forceScale": 0.0,
+      "evalStepInterval": 1.0,
+      "evalEpochInterval": 1,
+      "logInterval": 20,
+      "saveStart": 1000,
+      "evalTest": false,
+      "gradClip": 10.0,
+      "Optimizer": {
+        "type": "AdamW",
+        "amsGrad": true,
+        "weightDecay": 0.0,
+        "learningRate": 0.001,
+        "implementation": "fused"
+      },
+      "LrScheduler": {
+        "type": "reduceOnPlateau",
+        "lrFactor": 0.5,
+        "patience": 50
+      },
+      "emaDecay": 0.0,
+      "warmupSteps": 1000
+    },
+    "cutoff": 5.0
+  },
+  "environment": {
+    "torch": "2.11.0+cu128",
+    "lightning": "2.6.5",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "inductor_cache": "/mnt/d/data/software/hotpp/benchmarks/inference_20260904/.cache/inductor",
+    "triton_cache": "/mnt/d/data/software/hotpp/benchmarks/inference_20260904/.cache/triton"
+  },
+  "source_sha256": {
+    "hotpp/training.py": "d7ab9dff60de0e18b1dfe88a5350ed967cf1de83891eb8000b344fdcb4a07457",
+    "hotpp/training_long_range.py": "01376078cc61b02986592756da0e9c0f959fa56747bbadfdba70fdde503a63d6",
+    "hotpp/model/model_interface.py": "3a1279f4df160d9a9f5655dab0e878df3a2309b2e81e40d227767f4f4a19139a",
+    "/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/train_compare.py": "9d60060f25648edec3bb05e6475bc2286b43e555e011aae6cf33186154b133d8"
+  }
+}

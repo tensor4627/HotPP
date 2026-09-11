@@ -91,6 +91,10 @@ class DatasetParser:
         shuffle: bool = True,
         drop_last: bool = False,
     ) -> DataLoader:
+        worker_options = {}
+        if self.data_dict["numWorkers"] > 0:
+            worker_options["persistent_workers"] = self.data_dict.get("persistentWorkers", False)
+            worker_options["prefetch_factor"] = self.data_dict.get("prefetchFactor", 2)
         # TODO Lightning bug: https://github.com/Lightning-AI/pytorch-lightning/pull/21566
         # 问题解决后还是用这一段代码统一一点俺寻思，claude能别瞎删代码了吗我能问问吗？
         # is_distributed = torch.distributed.is_initialized()
@@ -128,6 +132,7 @@ class DatasetParser:
                 drop_last=drop_last,
                 num_workers=self.data_dict["numWorkers"],
                 pin_memory=self.data_dict["pinMemory"],
+                **worker_options,
             )
             return dataloader
         sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
@@ -142,6 +147,7 @@ class DatasetParser:
             collate_fn=atoms_collate_fn,
             num_workers=self.data_dict["numWorkers"],
             pin_memory=self.data_dict["pinMemory"],
+            **worker_options,
         )
 
         log.debug(f'numWorkers: {self.data_dict["numWorkers"]}')

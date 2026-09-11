@@ -1,0 +1,7 @@
+{
+  "file": "hotpp/training_pme.py",
+  "benchmarked_sha256": "9de1e767d0b6106dd156311a01bf09251a15491801abcf151226584326e90c39",
+  "final_sha256": "83c9ebb19847463b13efe49ed1f43ec05cf2a39806aa759ae4947cd03449b027",
+  "change": "Remove only blank lines at EOF after the measured run",
+  "nontrailing_content_identical": true
+}

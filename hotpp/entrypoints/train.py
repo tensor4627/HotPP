@@ -55,6 +55,8 @@ DefaultPara = {
         "elements": None,
         "numWorkers": 0,
         "pinMemory": False,
+        "persistentWorkers": False,
+        "prefetchFactor": 2,
         "batchType": "structure",
         "meta": None,
     },
@@ -98,6 +100,7 @@ DefaultPara = {
         },
     },
     "Train": {
+        "acceleration": {"mode": "none", "compileMode": "default", "longRange": False},
         "maxEpoch": 10000,
         "maxStep": 1000000,
         "allowMissing": False,
@@ -634,6 +637,7 @@ def main(
         val_check_interval=p_dict["Train"]["evalStepInterval"],
         check_val_every_n_epoch=p_dict["Train"]["evalEpochInterval"],
         gradient_clip_val=p_dict["Train"]["gradClip"],
+        inference_mode=not lit_model.required_derivatives,
     )
 
     if load_checkpoint is not None:

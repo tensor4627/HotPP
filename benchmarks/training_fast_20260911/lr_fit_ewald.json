@@ -1,0 +1,42 @@
+[
+  {
+    "label": "train_ewald_eager2",
+    "command": [
+      "/mnt/d/data/software/hotpp/benchmarks/inference_20260904/.venv/bin/python",
+      "/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/train_compare.py",
+      "--label",
+      "train_ewald_eager2",
+      "--method",
+      "ewald",
+      "--epochs",
+      "2"
+    ],
+    "gpu_before": "2026/09/11 16:59:45.015, 3 %, 1852 MiB",
+    "started": 1789117185.026878,
+    "finished": 1789117271.0174947,
+    "exit_code": 0
+  },
+  {
+    "label": "train_ewald_fast2",
+    "command": [
+      "/mnt/d/data/software/hotpp/benchmarks/inference_20260904/.venv/bin/python",
+      "/mnt/d/data/software/hotpp/benchmarks/training_fast_20260911/train_compare.py",
+      "--label",
+      "train_ewald_fast2",
+      "--method",
+      "ewald",
+      "--epochs",
+      "2",
+      "--mode",
+      "compile",
+      "--long-range",
+      "--optimizer",
+      "fused",
+      "--pin"
+    ],
+    "gpu_before": "2026/09/11 17:01:11.068, 3 %, 1736 MiB",
+    "started": 1789117271.079064,
+    "finished": 1789117329.186559,
+    "exit_code": 0
+  }
+]

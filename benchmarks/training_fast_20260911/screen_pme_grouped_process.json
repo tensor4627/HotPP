@@ -1,0 +1,39 @@
+{
+  "command": [
+    "python",
+    "benchmarks/training_fast_20260911/screen.py",
+    "--method",
+    "pme",
+    "--batch",
+    "4",
+    "--repeat",
+    "1",
+    "--checkpoint",
+    "benchmarks/training_fast_20260911/train_pme_eager5/best.pt",
+    "--modes",
+    "eager",
+    "lr_layout",
+    "lr_compile",
+    "eager"
+  ],
+  "started": 1789118164.2805848,
+  "gpu_gate": [
+    {
+      "time": 1789118164.3411376,
+      "reading": "2026/09/11 17:16:04.330, 20, 1733"
+    },
+    {
+      "time": 1789118203.0009902,
+      "reading": "2026/09/11 17:16:42.990, 10, 1733"
+    },
+    {
+      "time": 1789118241.9514601,
+      "reading": "2026/09/11 17:17:21.939, 8, 1724"
+    }
+  ],
+  "status": "complete",
+  "pid": 523,
+  "worker_started": 1789118241.95702,
+  "exit_code": 0,
+  "finished": 1789118395.9078612
+}
