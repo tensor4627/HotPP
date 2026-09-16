@@ -11,6 +11,7 @@ from torch import nn
 
 from .model.ewald import Ewald
 from .model.pme import DifferentiablePME, InterpolationMethod
+from .model.electrostatics import cell_geometry, coulomb_green, charge_self_energy, dipole_self_energy
 
 
 @torch.compiler.disable
@@ -34,11 +35,7 @@ def project_three(vectors, waves):
 
 
 def inverse_volume(cell):
-    a, b, c = cell.unbind(0)
-    bc = torch.linalg.cross(b, c)
-    determinant = (a * bc).sum()
-    inverse = torch.stack((bc, torch.linalg.cross(c, a), torch.linalg.cross(a, b)), dim=1)
-    return inverse / determinant, determinant.abs()
+    return cell_geometry(cell)
 
 
 class PreparedEwald(nn.Module):
@@ -144,9 +141,7 @@ class PreparedPME(nn.Module):
         inverse, volume = inverse_volume(batch["cell"][0])
         waves = 2 * torch.pi * (self.frequencies @ inverse.T)
         k2 = waves.square().sum(-1)
-        safe = torch.where(k2 == 0, torch.ones_like(k2), k2)
-        green = 4 * torch.pi * torch.exp(-safe / (4 * self.alpha**2)) / safe * self.influence
-        return inverse, volume, torch.where(k2 == 0, torch.zeros_like(green), green)
+        return inverse, volume, coulomb_green(k2, self.alpha) * self.influence
 
     def _density(self, positions, q, d, inverse):
         relative = self.grid_size * (positions @ inverse)
@@ -196,9 +191,9 @@ class PreparedPME(nn.Module):
             energy = .5 * native_sum(density * potential) / volume
         if self.self_interaction:
             if q is not None:
-                energy = energy - self.alpha / math.sqrt(torch.pi) * native_sum(q.square())
+                energy = energy + charge_self_energy(native_sum(q.square()), self.alpha)
             if d is not None:
-                energy = energy - 2 * self.alpha**3 / (3 * math.sqrt(torch.pi)) * native_sum(d.square())
+                energy = energy + dipole_self_energy(native_sum(d.square()), self.alpha)
         return (energy * self.norm_factor).reshape(1)
 
 

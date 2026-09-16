@@ -1,0 +1,4 @@
+# Applies to `uv pip`; leave non-PyTorch packages on the normal package index.
+# Explicit selection also works on login nodes without a visible GPU.
+[pip]
+torch-backend = "cu128"

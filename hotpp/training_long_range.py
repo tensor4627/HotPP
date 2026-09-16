@@ -10,14 +10,11 @@ import torch
 from torch import nn
 from hotpp.model.ewald import Ewald
 from hotpp.model.pme import DifferentiablePME, compute_mesh_size, InterpolationMethod
+from hotpp.model.electrostatics import cell_geometry, coulomb_green, charge_self_energy, dipole_self_energy
 
 
 def geometry(cell):
-    a, b, c = cell.unbind(-2)
-    bc = torch.linalg.cross(b, c)
-    determinant = (a * bc).sum(-1)
-    inverse = torch.stack((bc, torch.linalg.cross(c, a), torch.linalg.cross(a, b)), dim=-1)
-    return inverse / determinant[:, None, None], determinant.abs()
+    return cell_geometry(cell)
 
 
 class Mesh(nn.Module):
@@ -81,15 +78,13 @@ def pme_energy(positions, cell, atom_batch, q, d, alpha, norm, self_interaction,
         spectrum = torch.fft.rfftn(density, dim=(-3,-2,-1))
         waves = 2*torch.pi*torch.einsum('xyzk,bjk->bxyzj', frequencies, inverse)
         k2 = waves.square().sum(-1)
-        safe = torch.where(k2 == 0, torch.ones_like(k2), k2)
-        green = 4*torch.pi*torch.exp(-safe/(4*alpha**2))/safe*influence
-        green = torch.where(k2 == 0, torch.zeros_like(green), green)
+        green = coulomb_green(k2, alpha)*influence
         energy = .5*((spectrum.real.square()+spectrum.imag.square())*green*multiplicity).sum((-3,-2,-1), dtype=torch.float64)/volume
         if self_interaction:
             if q is not None:
-                energy = energy-alpha/math.sqrt(torch.pi)*torch.zeros_like(energy).index_add(0, atom_batch, q.square().double())
+                energy = energy + charge_self_energy(torch.zeros_like(energy).index_add(0, atom_batch, q.square().double()), alpha)
             if d is not None:
-                energy = energy-2*alpha**3/(3*math.sqrt(torch.pi))*torch.zeros_like(energy).index_add(0, atom_batch, d.square().sum(-1).double())
+                energy = energy + dipole_self_energy(torch.zeros_like(energy).index_add(0, atom_batch, d.square().sum(-1).double()), alpha)
         return energy*norm
 
 

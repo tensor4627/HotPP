@@ -74,6 +74,8 @@ class MiaoCalculator(Calculator):
             ),
         }
 
+        data["cell"] = torch.tensor(np.asarray(atoms.cell)[None], dtype=self.precision, device=self.device)
+
         if self.spin:
             data["spin"] = torch.tensor(
                 atoms.info["spin"], dtype=self.precision, device=self.device

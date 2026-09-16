@@ -1,0 +1,26 @@
+# Linux/NVIDIA cluster environment for hotpp-fast; tested with Python 3.12.
+# From the repository root:
+#   uv venv --python 3.12 .venv
+#   uv pip install --python .venv/bin/python -r requirements.txt -e .
+# uv.toml selects the CUDA 12.8 index for PyTorch only.
+# This lists direct dependencies; uv resolves their transitive dependencies.
+
+# Pin the compiler stack to the locally validated PyTorch build.
+# Matching Triton and CUDA runtime libraries are dependencies of torch.
+torch==2.11.0+cu128
+pytorch-lightning==2.6.5
+
+# Data loading, configuration, ASE interface, and CLI plotting/conversion.
+numpy>=1.26,<3
+ase==3.26.0
+PyYAML==6.0.3
+scipy>=1.11,<2
+matplotlib>=3.8,<4
+tqdm>=4.66,<5
+
+# Training logs (Lightning supports both backends).
+tensorboard>=2.18,<3
+tensorboardX==2.6.5
+
+# CPU/GPU numerical regression checks before cluster training.
+pytest>=8,<10

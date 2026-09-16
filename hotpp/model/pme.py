@@ -358,6 +358,9 @@ class InterpolationMethod():
 
         return rho_mesh # [nx, ny, nz]
 
+from .electrostatics import coulomb_green, charge_self_energy, dipole_self_energy
+
+
 class DifferentiablePME(torch.nn.Module):
     """
     Differentiable PME
@@ -472,9 +475,8 @@ class DifferentiablePME(torch.nn.Module):
 
         k = k1[:, None, None, :] + k2[None, :, None, :] + k3[None, None, :, :]  # [nx, ny, nz//2+1, 3]
         k_sq = torch.sum(k * k, dim=-1)
-        k_sq_safe = torch.where(k_sq == 0, torch.ones_like(k_sq), k_sq)
 
-        green_k = (4.0 * torch.pi / k_sq_safe) * torch.exp(-k_sq_safe / (4.0 * self.alpha**2))
+        green_k = coulomb_green(k_sq, self.alpha)
         if self.apply_influence_correction:
             # Deconvolve the assignment kernel in reciprocal space.
             influence = self._compute_influence_factor(n1, n2, n3)
@@ -500,12 +502,10 @@ class DifferentiablePME(torch.nn.Module):
         return energy_recip
 
     def _compute_self_E_q(self, charges):
-        energy_self = - (self.alpha / torch.pi ** 0.5) * torch.sum(charges ** 2)
-        return energy_self
+        return charge_self_energy(torch.sum(charges ** 2), self.alpha)
 
     def _compute_self_E_d(self, dipoles):
-        energy_self = - 2 * (self.alpha**3 * torch.sum(dipoles ** 2) / (3 * torch.pi ** 0.5))
-        return energy_self
+        return dipole_self_energy(torch.sum(dipoles ** 2), self.alpha)
 
     @staticmethod
     def _atom_offsets(n_atoms: torch.Tensor):

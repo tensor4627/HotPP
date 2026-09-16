@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 from hotpp import __version__
 
 
-with open('README.md') as f:
+with open('README.md', encoding='utf-8') as f:
     long_description = f.read()
 
 
@@ -19,8 +19,12 @@ setup(
         "ase",
         "pyyaml",
         "torch",
-        "lightning",
+        "pytorch-lightning",
         "tensorboard",
+        "tensorboardX",
+        "scipy",
+        "matplotlib",
+        "tqdm",
     ],
     license="MIT",
     description="MiaoNet: Moment tensor InterAggregate Operation Net",

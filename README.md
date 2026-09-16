@@ -19,6 +19,24 @@
 # Installation
 <span id= "using_pip"> </span>
 
+## hotpp-fast: Linux GPU installation with uv
+
+From the repository root, use Python 3.12 and the validated CUDA 12.8 stack:
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt -e .
+source .venv/bin/activate
+uv pip check
+hotpp -v
+```
+
+`requirements.txt` includes training, inference, CLI, and regression-test
+dependencies. `uv.toml` selects the CUDA 12.8 PyTorch index; Triton and CUDA
+runtime libraries are resolved automatically. System requirements, compilation
+caches, and offline installation are described in
+[集群安装说明（uv）](docs/CLUSTER_INSTALL_UV_CN.md).
+
 ## Use pip 
 You can use https:
 ```shell
