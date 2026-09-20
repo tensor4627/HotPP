@@ -19,7 +19,8 @@
 已有训练、数据转换、ASE/TorchScript 默认入口不自动切换到优化推理。
 新增架构不是对原已训练势的等价替换，也不能将其精度/速度与同权重优化混为一个倍数。
 原推理优化提交不修改相邻 PyDyn、GPUMD 或 DeepMD 仓库，不纳入本地 checkpoint、训练数据、缓存、日志和历史实验源码副本。
-这些本地材料继续保留在原位置；可合并内容集中于生产模块、独立回归检查和本报告。
+这些本地材料于 2026-09-18 归档到被 Git 忽略的 `test/local_archive_20260918/`，
+归档内保留原目录层次；可合并内容集中于生产模块、独立回归检查和本报告。
 
 ## 2. 计算链与实际瓶颈
 
@@ -99,7 +100,7 @@ RTX 4090，严格 FP32 网络，E+F。早期候选通常每项三个窗口；下
 | 4096 | 99.219 | 10.182 | 9.75× |
 
 倍数是每次进程前后 eager 平均值与候选耗时之比的中位数，因此不一定等于两列汇总耗时直接相除。
-数据：本地 `benchmarks/inference_20260904/final_repeat_{1,2,3}.json`、`all_attempts.csv`。
+数据：本地 `test/local_archive_20260918/benchmarks/inference_20260904/final_repeat_{1,2,3}.json`、同目录 `all_attempts.csv`。
 
 径向插值表与编译组合，64 原子 E/F/virial 为 1.236 vs 精确计算 1.351 ms（额外约 1.09×）；
 4096 原子为 11.454 vs 11.411 ms，没有收益。TF32 的 64/4096 原子最大力误差为 0.00392/0.00644 eV/Å，
@@ -118,7 +119,7 @@ BF16 为 0.691/13.915 eV/Å，超过预设阈值，未采用。
 | 1152 | 40.800 | 19.228 | 8.840 | 4.62× |
 | 4096 | 154.464 | 93.786 | 31.517 | 4.90× |
 
-数据：本地 `benchmarks/inference_20260904/end_to_end.json`，包含重建及重捕获计数。
+数据：本地 `test/local_archive_20260918/benchmarks/inference_20260904/end_to_end.json`，包含重建及重捕获计数。
 
 9 月 8 日与 PyDyn 联合优化的碳结果，对照是**当时已优化的实现**，每版五次 200 步实际移动 NVE：
 
@@ -148,7 +149,7 @@ GaN 单层部分配对为 1000/8000/16000 原子 1.39×/2.07×/2.10×（4/4/3 �
 | quadratic | 6433 | 0.096336 | 0.653136 | 0.233085 | 2.6758 |
 | cubic | 6945 | 0.092346 | 0.617224 | 0.216880 | 5.1298 |
 
-数据：本地 `benchmarks/single_layer_readout_20260910/runs/*/{selection,test_metrics}.json` 和 `speed/*_r1.json`。
+数据：本地 `test/local_archive_20260918/benchmarks/single_layer_readout_20260910/runs/*/{selection,test_metrics}.json` 和该实验目录下的 `speed/*_r1.json`。
 新读出提高本次拟合精度，同时增加保留 rank 1/2 的成本；不能声称其比原标量单层快。
 双层、剩余重复、训练后命令行验收及新展开实验按用户要求取消；未完成部分不作为证据。
 
@@ -242,7 +243,7 @@ python -m pytest unittests/test_inference.py -q
 HOTPP_TEST_CUDA=1 python -m pytest unittests/test_inference.py -q
 ```
 
-本机使用已有 `benchmarks/inference_20260904/run_wsl.sh` 环境入口。新 CPU 检查与既有数据转换、
+本机使用已有 `test/local_archive_20260918/benchmarks/inference_20260904/run_wsl.sh` 环境入口。新 CPU 检查与既有数据转换、
 元素顺序、自旋扩展检查合计 36 项通过（另 3 项 CUDA 检查在 CPU 命令中按设计跳过）。
 精简前快照与当前实现的四种读出模式在一致冻结状态下，CPU FP64 E/F/virial/stress 逐元素完全一致。
 三个已经训练的 scalar/quadratic/cubic `.pt` 均实际加载成功，并通过重排后的完整输出检查。

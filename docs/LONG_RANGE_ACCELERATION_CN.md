@@ -153,7 +153,8 @@ Ewald 进一步融合三分量点积、取消结构因子中不必要的 FP64 �
 最终全套 CPU 回归 **82 项通过、10 项条件跳过**（9 项 CUDA、1 项缺少本地 Fe 数据）；
 空闲 GPU 上补跑 **9 项全部通过**。完整测速共 12 个成功的独立 worker 进程，
 最终使用 PME 的第 1/2 次重复及 Ewald 的第 3/4 次重复；第一阶段 Ewald 结果单独保留。
-本机基准脚本与原始 JSON 在 `benchmarks/long_range_fast_20260911/`。
+本机基准脚本与原始 JSON 已归档到 `test/local_archive_20260918/benchmarks/long_range_fast_20260911/`。
+下列基准命令保留历史执行路径；重新运行前需调整脚本中的本机环境和数据路径。
 
 ```bash
 python -m pytest unittests/test_long_range_inference.py unittests/test_long_range.py unittests/test_inference.py -q
