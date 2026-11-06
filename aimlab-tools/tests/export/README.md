@@ -2,7 +2,7 @@
 
 ## 功能
 
-调用声明的真实导出入口（`{python} -m hotpp.entrypoints.main freeze <model-file> -s <symbols> -o infer.pt --double -d cuda`，与 Studio `hotpp.export` 适配器准备的 argv 相同，符号数组展开为多个 token），把 eager 模型导出为 ASE 与 LAMMPS 两个 TorchScript 产物并检查承诺产物。检查范围是：用户环境安装/依赖、CUDA 设备、真实入口、退出状态和产物可载入性；不检查代码正确性、推理数值正确性或收敛。
+调用与生产声明等价的最小导出入口（生产声明为 `{executable:hotpp} freeze {model-file} -s {symbols} -o infer.pt --double -d cuda`，符号数组按元素展开；wrapper 以当前解释器执行等价的 `python -m hotpp.entrypoints.main freeze ... -s C N O H ...`），把 eager 模型导出为 ASE 与 LAMMPS 两个 TorchScript 产物并检查承诺产物。检查范围是：用户环境安装/依赖、CUDA 设备、真实入口、退出状态和产物可载入性；不检查代码正确性、推理数值正确性或收敛。
 
 由于本仓库没有跟踪完整 eager 模型文件，用例会先执行与 `hotpp.train.basic` 相同的一次 1-epoch 最小训练，把生成的 `model/best.pt` 作为**前置**（前置的退出码也被检查，但它不属于被验证功能；断言针对 freeze 命令与产物）。
 

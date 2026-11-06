@@ -25,7 +25,8 @@ description: 安装、配置并运行 HotPP 训练/评估/导出（Studio engine
 
 - 本仓库（HotPP 源码）的 `hotpp/` 包、`setup.py`、`requirements.txt`、`uv.toml`、`README.md` 的「Installation」章节；
 - 目标机器已具备 NVIDIA GPU 与匹配的 CUDA 驱动；Studio 的 `hotpp.eval`/`hotpp.export` 适配器固定 `--device cuda`，训练设备由配置的 `device` 字段决定；
-- 用户环境中的一个 Python 解释器（hotpp-fast 验证栈为 Python 3.12），以及为该解释器安装好的依赖。
+- 用户环境中的一个 Python 解释器（hotpp-fast 验证栈为 Python 3.12），以及为该解释器安装好的依赖；
+- Studio 环境需注册可执行文件 `hotpp`（`setup.py` 的 console_scripts：`hotpp = hotpp.entrypoints.main:main`）。生产调用声明用 `{executable:hotpp}` 引用它，与 Studio `adapters.py` 的 `executable(environment, "hotpp")` 一致。
 
 ## 3. 安装
 
@@ -43,39 +44,49 @@ hotpp -v
 
 调度器、集群、离线安装与缓存目录按 `docs/CLUSTER_INSTALL_UV_CN.md` 处理；不要假定登录节点可见 GPU。
 
-## 4. 真实调用方法与参数
+## 4. 生产调用声明与参数
 
-三个功能的操作声明都使用 `{python}`（选定的环境解释器）加模块入口 `hotpp.entrypoints.main`，等价于安装后的 `hotpp` console script；`{entrypoint}` 即 `hotpp/entrypoints/main.py`。工作目录统一为 `{workdir}`，命令都在该目录执行，产物写在该目录内。
+`manifest.json` 的 `functions[].operation.command` 描述**生产调用**，其 token 规则与 Studio 内部标准的 §3.5 一致：
+
+- `{executable:hotpp}`：Studio 用户环境中注册的 `hotpp` 可执行文件（`setup.py` 的 console_scripts 条目 `hotpp = hotpp.entrypoints.main:main`，与 `adapters.py` 的 `executable(environment, "hotpp")` 一致）；
+- `{input-yaml}`、`{model-file}`、`{dataset-file}`、`{checkpoint}`、`{symbols}`：本功能声明的输入/参数值。其中 `model-file`、`dataset-file`、`checkpoint` 是 engine-contracts.json 的 `input_file_parameters`：值是任务 files entries 中真实文件的**保留基名**；
+- 数组参数 `symbols` 按元素展开为多个 argv token；
+- 可选参数 `checkpoint` 省略时，`--load_checkpoint` 与 `{checkpoint}` 两个 token 都不出现（Studio `adapters.py` 的条件追加行为）；
+- 工作目录统一为 `{workdir}`，生产命令在该目录执行，产物写在该目录内。
+
+安装后也可直接以 `hotpp ...` 运行同一条命令；第 6 节的接入测试用例使用等价的 `python -m hotpp.entrypoints.main ...` 做环境/可运行性检查，不冒充生产调用。
 
 ### 4.1 训练（hotpp.train）
 
 ```text
-python -m hotpp.entrypoints.main train -i input.yaml -o model
+生产声明：{executable:hotpp} train -i {input-yaml} -o model [--load_checkpoint {checkpoint}]
+直接运行：hotpp train -i input.yaml -o model
 ```
 
-- 必需输入：名为 `input.yaml` 的 YAML 配置（Studio hotpp.train 适配器的 required_inputs）。配置支持 `Data`/`Model`/`Train` 字段，训练数据由配置里的 `Data.type`、`Data.path`、`Data.trainSet`、`Data.testSet` 引用，必须能在工作目录中解析。
-- 可选输入：Lightning `.ckpt` 续训文件。存在时适配器向命令追加 `--load_checkpoint <文件基名>`；省略时从随机初始化开始训练。
+- 必需输入：`input.yaml`（声明 input id `input-yaml`；Studio hotpp.train 适配器的 required_inputs）。配置支持 `Data`/`Model`/`Train` 字段，训练数据由配置里的 `Data.type`、`Data.path`、`Data.trainSet`、`Data.testSet` 引用，必须能在工作目录中解析。
+- 可选参数：`checkpoint`（Lightning `.ckpt` 续训文件的保留基名）。存在时生产命令追加 `--load_checkpoint {checkpoint}`；省略时从随机初始化开始训练。
 - 产出：`model/best.pt`（eager 模型，`torch.load(..., weights_only=False)` 可载入）、`model/best.ckpt`、`metadata.yaml`（cutoff/elements/ground_energy/std/mean/nNeighbor）、`log.txt`。
 - `Train.maxEpoch`/`Train.maxStep` 是训练预算字段，源默认值很长；短验证必须显式给小预算，不要沿用 10000 epoch / 1e6 step。
 
 ### 4.2 评估（hotpp.eval）
 
 ```text
-python -m hotpp.entrypoints.main eval -m <model_file> -d <dataset_file> --device cuda --datatype ase
+生产声明：{executable:hotpp} eval -m {model-file} -d {dataset-file} --device cuda --datatype ase
+直接运行：hotpp eval -m model/best.pt -d data/test.xyz --device cuda --datatype ase
 ```
 
-- 必需输入：`model_file`（完整 eager 模型，通常就是训练产出的 `model/best.pt`）与 `dataset_file`（ASE 可读的 `.xyz`/`.traj`）。Studio 适配器用两者的文件基名填充 engine 参数 `model_file` 与 `dataset_file`，命令里分别落在 `-m`/`-d`。
+- 必需参数：`model-file`（完整 eager 模型的保留基名，通常就是训练产出的 `model/best.pt`）与 `dataset-file`（ASE 可读 `.xyz`/`.traj` 的保留基名）。两者分别对应 engine 参数 `model_file` 与 `dataset_file`，在生产命令里落在 `-m`/`-d`。
 - 设备与数据类型由适配器固定为 `cuda` 与 `ase`；`properties` 保持 CLI 默认的 `energy` 与 `forces`，Studio 当前不传 properties 覆盖。
 - 产出（写在工作目录）：`output_energy.npy`、`output_forces.npy`、`target_energy.npy`、`target_forces.npy`、`n_atoms.npy`。
 
 ### 4.3 导出（hotpp.export）
 
 ```text
-python -m hotpp.entrypoints.main freeze <model_file> -s <symbols...> -o infer.pt --double -d cuda
+生产声明：{executable:hotpp} freeze {model-file} -s {symbols} -o infer.pt --double -d cuda
+直接运行：hotpp freeze model/best.pt -s C N O H -o infer.pt --double -d cuda
 ```
 
-- 必需输入：`model_file`（完整 eager 模型）。
-- 必需参数：`symbols`（化学元素符号数组，覆盖训练元素并按 LAMMPS 类型顺序给出）。适配器把该数组展开为 `-s` 之后的多个 argv（等价 `*model.symbols`）。
+- 必需参数：`model-file`（完整 eager 模型的保留基名，作为 freeze 的位置参数）与 `symbols`（化学元素符号数组，覆盖训练元素并按 LAMMPS 类型顺序给出；数组按元素展开到 `-s` 之后，等价 `*model.symbols`）。
 - `--double` 与 `-d cuda` 是 Studio 适配器的固定行为；不要以教程中的 CPU/float32 默认值替代。
 - 产出：`ase-infer.pt`（ASE 原子序数语义，保存时未做嵌入重映射）与 `lammps-infer.pt`（按 symbols 重映射嵌入的 LAMMPS 语义产物）。两者语义不同，不能互换使用。
 

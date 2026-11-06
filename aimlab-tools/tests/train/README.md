@@ -2,7 +2,7 @@
 
 ## 功能
 
-调用声明的真实训练入口（`{python} -m hotpp.entrypoints.main train -i input.yaml -o model`，与 Studio `hotpp.train` 适配器准备的 argv 相同），在跟踪的小数据集上训练 1 个 epoch，并检查承诺产物。检查范围是：用户环境安装/依赖、CUDA 设备、真实入口、退出状态和产物结构；不检查代码正确性、数值精度或收敛。
+调用与生产声明等价的最小训练入口（生产声明为 `{executable:hotpp} train -i {input-yaml} -o model`；wrapper 以当前解释器执行等价的 `python -m hotpp.entrypoints.main train -i input.yaml -o model`），在跟踪的小数据集上训练 1 个 epoch，并检查承诺产物。检查范围是：用户环境安装/依赖、CUDA 设备、真实入口、退出状态和产物结构；不检查代码正确性、数值精度或收敛。
 
 ## 输入
 

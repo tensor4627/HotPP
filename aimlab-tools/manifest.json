@@ -11,7 +11,8 @@
       "numpy>=1.26,<3、ase==3.26.0、PyYAML==6.0.3、scipy>=1.11,<2、matplotlib>=3.8,<4、tqdm>=4.66,<5",
       "tensorboard>=2.18,<3、tensorboardX==2.6.5（训练日志）",
       "NVIDIA GPU 与匹配的 CUDA 驱动；Studio hotpp.eval/hotpp.export 适配器固定 --device cuda",
-      "安装入口：在仓库根执行 pip install -e .（发行包名为 miaonet，import/CLI 名为 hotpp；README「Installation」）"
+      "安装入口：在仓库根执行 pip install -e .（发行包名为 miaonet，import/CLI 名为 hotpp；README「Installation」）",
+      "Studio 环境需注册可执行文件 hotpp（setup.py console_scripts：hotpp = hotpp.entrypoints.main:main）；生产命令以 {executable:hotpp} 引用该可执行文件"
     ],
     "parallelism": {
       "supported": [
@@ -26,7 +27,7 @@
     {
       "id": "hotpp.train",
       "name": "HotPP 训练（hotpp train）",
-      "description": "用 YAML 配置训练 HotPP 等变张量势模型。Studio hotpp.train 路由的 argv 为 `hotpp train -i input.yaml -o model`，产出 eager 模型 model/best.pt、checkpoint model/best.ckpt 与训练统计 metadata.yaml。",
+      "description": "用 YAML 配置训练 HotPP 等变张量势模型。生产命令 `{executable:hotpp} train -i {input-yaml} -o model`（Studio adapters.py 的 argv 为 `hotpp train -i input.yaml -o model`；提供 checkpoint 参数时追加 `--load_checkpoint {checkpoint}`），产出 eager 模型 model/best.pt、checkpoint model/best.ckpt 与训练统计 metadata.yaml。",
       "engine": "hotpp.train",
       "entrypoint": "hotpp/entrypoints/main.py",
       "inputs": [
@@ -34,27 +35,12 @@
           "id": "input-yaml",
           "type": "file",
           "format": "YAML（HotPP 配置，含 Data/Model/Train 字段）",
-          "description": "训练配置。Studio hotpp.train 适配器要求任务输入中存在名为 input.yaml 的配置文件（engine-contracts.json 的 required_inputs）；训练数据由配置里的 Data.type/path/trainSet/testSet 引用，须在任务工作目录中可解析。",
+          "description": "训练配置。Studio hotpp.train 适配器要求任务输入中存在名为 input.yaml 的配置文件（engine-contracts.json 的 required_inputs）；生产命令以 {input-yaml} 引用该输入。-i 传入的配置里 Data.type/path/trainSet/testSet 引用的训练数据须在任务工作目录中可解析。",
           "required": true,
           "display": {
             "priority": 100,
             "advanced": false,
             "reason": "训练唯一的必需科学配置入口"
-          }
-        },
-        {
-          "id": "checkpoint",
-          "type": "file",
-          "format": "PyTorch Lightning .ckpt 检查点",
-          "description": "可选续训检查点。适配器在该输入存在时向命令追加 `--load_checkpoint <文件基名>`。",
-          "required": false,
-          "default": null,
-          "default_behavior": "命令不带 --load_checkpoint，按配置从头随机初始化模型并从第 0 步开始训练。",
-          "default_source": "Studio worker adapters.py 的 hotpp.train 分支：仅当 parameters.checkpoint 存在时追加 --load_checkpoint。",
-          "display": {
-            "priority": 60,
-            "advanced": true,
-            "reason": "长训练中断后续训时使用"
           }
         }
       ],
@@ -96,19 +82,34 @@
           }
         }
       ],
-      "parameters": [],
+      "parameters": [
+        {
+          "id": "checkpoint",
+          "type": "string",
+          "description": "可选续训 checkpoint 的文件基名（PyTorch Lightning .ckpt）。对应 engine-contracts.json 的 input_file_parameter checkpoint：值必须是任务 files entries 中某个真实文件的保留基名。提供时生产命令追加 `--load_checkpoint {checkpoint}`；省略时该可选 argv 段不出现（Studio adapters.py 条件追加 --load_checkpoint）。",
+          "required": false,
+          "default": null,
+          "default_behavior": "省略时不加载 checkpoint：生产命令不包含 --load_checkpoint 与 {checkpoint}，按配置从随机初始化开始训练并从第 0 步计数。",
+          "default_source": "Studio worker adapters.py 的 hotpp.train 分支：仅当 parameters.checkpoint 存在时追加 --load_checkpoint；engine-contracts.json hotpp.train 将其列为 input_file_parameters。",
+          "display": {
+            "priority": 60,
+            "advanced": true,
+            "reason": "长训练中断后续训时使用"
+          }
+        }
+      ],
       "operation": {
         "command": [
-          "{python}",
-          "-m",
-          "hotpp.entrypoints.main",
+          "{executable:hotpp}",
           "train",
           "-i",
-          "input.yaml",
+          "{input-yaml}",
           "-o",
-          "model"
+          "model",
+          "--load_checkpoint",
+          "{checkpoint}"
         ],
-        "failure_handling": "保留 input.yaml、log.txt 与失败退出码；先核对配置中的数据路径、CUDA 设备与依赖，确认既有 workdir 输出未被误用后再重试。不要用失败的运行结果继续评估或导出。"
+        "failure_handling": "保留 input.yaml、log.txt 与失败退出码；先核对配置中的数据路径、checkpoint 基名、CUDA 设备与依赖，确认既有 workdir 输出未被误用后再重试。不要用失败的运行结果继续评估或导出。"
       },
       "tests": [
         "hotpp.train.basic"
@@ -117,35 +118,10 @@
     {
       "id": "hotpp.eval",
       "name": "HotPP 评估（hotpp eval）",
-      "description": "在 ASE 数据集上评估已训练的 HotPP 模型（默认 properties 为 energy 与 forces）。Studio hotpp.eval 路由的 argv 为 `hotpp eval -m <model_file> -d <dataset_file> --device cuda --datatype ase`，产出预测与目标 .npy 数组。",
+      "description": "在 ASE 数据集上评估已训练的 HotPP 模型（默认 properties 为 energy 与 forces）。生产命令 `{executable:hotpp} eval -m {model-file} -d {dataset-file} --device cuda --datatype ase`（与 Studio adapters.py 的 argv 一致），产出预测与目标 .npy 数组。",
       "engine": "hotpp.eval",
       "entrypoint": "hotpp/entrypoints/main.py",
-      "inputs": [
-        {
-          "id": "model-file",
-          "type": "file",
-          "format": "PyTorch eager 模型（torch.save，如 hotpp.train 产出的 model/best.pt）",
-          "description": "待评估的完整模型文件；适配器以其基名作为 hotpp.eval 参数 model_file，命令中由 -m 传入。",
-          "required": true,
-          "display": {
-            "priority": 100,
-            "advanced": false,
-            "reason": "评估必需的模型输入"
-          }
-        },
-        {
-          "id": "dataset-file",
-          "type": "file",
-          "format": "ASE 可读数据集（.xyz/.traj），含 energy/forces 标签",
-          "description": "评估数据集；适配器以其基名作为参数 dataset_file，命令中由 -d 传入。datatype 固定 ase，properties 保持默认 energy 与 forces（Studio 当前不传 properties 覆盖）。",
-          "required": true,
-          "display": {
-            "priority": 100,
-            "advanced": false,
-            "reason": "评估必需的数据输入"
-          }
-        }
-      ],
+      "inputs": [],
       "outputs": [
         {
           "id": "output-energy",
@@ -196,12 +172,33 @@
           }
         }
       ],
-      "parameters": [],
+      "parameters": [
+        {
+          "id": "model-file",
+          "type": "string",
+          "description": "待评估的完整 eager 模型（torch.save 产物，如 hotpp.train 的 model/best.pt）的文件基名。对应 engine-contracts.json hotpp.eval 的 required parameter / input_file_parameter model_file（别名 model.file、inputs.model_file）：值必须匹配任务 files entries 中某个真实文件的保留基名，生产命令由 -m 传入。",
+          "required": true,
+          "display": {
+            "priority": 100,
+            "advanced": false,
+            "reason": "评估必需的模型输入"
+          }
+        },
+        {
+          "id": "dataset-file",
+          "type": "string",
+          "description": "评估数据集（ASE 可读的 .xyz/.traj，含 energy/forces 标签）的文件基名。对应 engine-contracts.json hotpp.eval 的 required parameter / input_file_parameter dataset_file（别名 dataset.file、inputs.dataset_file）：值必须匹配任务 files entries 中某个真实文件的保留基名，生产命令由 -d 传入。datatype 固定 ase，properties 保持默认 energy 与 forces（Studio 当前不传 properties 覆盖）。",
+          "required": true,
+          "display": {
+            "priority": 100,
+            "advanced": false,
+            "reason": "评估必需的数据输入"
+          }
+        }
+      ],
       "operation": {
         "command": [
-          "{python}",
-          "-m",
-          "hotpp.entrypoints.main",
+          "{executable:hotpp}",
           "eval",
           "-m",
           "{model-file}",
@@ -212,7 +209,7 @@
           "--datatype",
           "ase"
         ],
-        "failure_handling": "保留预测/目标 .npy 与退出码；先核对模型与数据集的基名、model_file/dataset_file 对应引擎参数、datatype 与 CUDA 设备，再重试。"
+        "failure_handling": "保留预测/目标 .npy 与退出码；先核对 model-file/dataset-file 基名是否匹配任务输入 files entries、datatype 与 CUDA 设备，再重试。"
       },
       "tests": [
         "hotpp.eval.basic"
@@ -221,23 +218,10 @@
     {
       "id": "hotpp.export",
       "name": "HotPP 导出（hotpp freeze）",
-      "description": "把已训练的 eager 模型导出为 ASE 与 LAMMPS 两个 TorchScript 推理产物。Studio hotpp.export 路由的 argv 为 `hotpp freeze <model_file> -s <symbols...> -o infer.pt --double -d cuda`，产出 ase-infer.pt 与 lammps-infer.pt。",
+      "description": "把已训练的 eager 模型导出为 ASE 与 LAMMPS 两个 TorchScript 推理产物。生产命令 `{executable:hotpp} freeze {model-file} -s {symbols} -o infer.pt --double -d cuda`（与 Studio adapters.py 的 argv 一致，symbols 数组按元素展开），产出 ase-infer.pt 与 lammps-infer.pt。",
       "engine": "hotpp.export",
       "entrypoint": "hotpp/entrypoints/main.py",
-      "inputs": [
-        {
-          "id": "model-file",
-          "type": "file",
-          "format": "PyTorch eager 模型（torch.save，如 hotpp.train 产出的 model/best.pt）",
-          "description": "待导出的完整模型文件；适配器以其基名作为 hotpp.export 参数 model_file，命令中作为 freeze 的位置参数传入。",
-          "required": true,
-          "display": {
-            "priority": 100,
-            "advanced": false,
-            "reason": "导出必需的模型输入"
-          }
-        }
-      ],
+      "inputs": [],
       "outputs": [
         {
           "id": "ase-model",
@@ -266,9 +250,20 @@
       ],
       "parameters": [
         {
+          "id": "model-file",
+          "type": "string",
+          "description": "待导出的完整 eager 模型（torch.save 产物，如 hotpp.train 的 model/best.pt）的文件基名。对应 engine-contracts.json hotpp.export 的 required parameter / input_file_parameter model_file（别名 model.file、inputs.model_file）：值必须匹配任务 files entries 中某个真实文件的保留基名，生产命令作为 freeze 的位置参数传入。",
+          "required": true,
+          "display": {
+            "priority": 100,
+            "advanced": false,
+            "reason": "导出必需的模型输入"
+          }
+        },
+        {
           "id": "symbols",
           "type": "array",
-          "description": "化学元素符号数组：覆盖模型训练时的元素，按 LAMMPS 类型顺序给出。适配器把该数组展开为 -s 之后的多个 argv（等价 adapter 的 *model.symbols）。ASE 产物在重映射前保存，按原子序数语义，不依赖此顺序。",
+          "description": "化学元素符号数组：覆盖模型训练时的元素，按 LAMMPS 类型顺序给出。对应 engine-contracts.json hotpp.export 的 required parameter symbols（别名 model.symbols）；数组参数按元素展开为 -s 之后的多个 argv token（等价 adapter 的 *model.symbols）。ASE 产物在重映射前保存，按原子序数语义，不依赖此顺序。",
           "required": true,
           "display": {
             "priority": 100,
@@ -279,9 +274,7 @@
       ],
       "operation": {
         "command": [
-          "{python}",
-          "-m",
-          "hotpp.entrypoints.main",
+          "{executable:hotpp}",
           "freeze",
           "{model-file}",
           "-s",
@@ -292,7 +285,7 @@
           "-d",
           "cuda"
         ],
-        "failure_handling": "保留导出产物与退出码；先核对模型文件、符号数组是否覆盖训练元素、CUDA 设备，再重试。--double 与 -d cuda 是 Studio 适配器固定行为，不能按教程的 CPU/float32 默认替代。"
+        "failure_handling": "保留导出产物与退出码；先核对 model-file 基名是否匹配任务输入 files entries、符号数组是否覆盖训练元素、CUDA 设备，再重试。--double 与 -d cuda 是 Studio 适配器固定行为，不能按教程的 CPU/float32 默认替代。"
       },
       "tests": [
         "hotpp.export.basic"

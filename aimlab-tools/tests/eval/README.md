@@ -2,7 +2,7 @@
 
 ## 功能
 
-调用声明的真实评估入口（`{python} -m hotpp.entrypoints.main eval -m <model-file> -d <dataset-file> --device cuda --datatype ase`，与 Studio `hotpp.eval` 适配器准备的 argv 相同，另加测试用的 `--num_workers 0`），在跟踪的测试子集上评估模型并检查承诺产物。检查范围是：用户环境安装/依赖、CUDA 设备、真实入口、退出状态和产物结构；不检查代码正确性、数值精度或收敛。
+调用与生产声明等价的最小评估入口（生产声明为 `{executable:hotpp} eval -m {model-file} -d {dataset-file} --device cuda --datatype ase`；wrapper 以当前解释器执行等价的 `python -m hotpp.entrypoints.main ...`，并额外传测试用的 `--num_workers 0`），在跟踪的测试子集上评估模型并检查承诺产物。检查范围是：用户环境安装/依赖、CUDA 设备、真实入口、退出状态和产物结构；不检查代码正确性、数值精度或收敛。
 
 由于本仓库没有跟踪完整 eager 模型文件，用例会先执行与 `hotpp.train.basic` 相同的一次 1-epoch 最小训练，把生成的 `model/best.pt` 作为**前置**（前置的退出码也被检查，但它不属于被验证功能；断言针对 eval 命令与产物）。
 

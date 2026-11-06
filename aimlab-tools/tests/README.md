@@ -12,9 +12,11 @@
 
 共用的环境探测与隔离目录逻辑在 `aimlab-tools/tests/hotpp_test_common.py`；每个用例目录另有自己的说明 `README.md` 和最小训练配置 `input.yaml`。
 
+生产调用与测试入口是分开的：`manifest.json` 的 `functions[].operation.command` 描述生产 argv，以 `{executable:hotpp}` 调用用户环境注册的 `hotpp` 可执行文件，并用 `{input-yaml}`/`{model-file}`/`{dataset-file}`/`{checkpoint}`/`{symbols}` token 绑定声明值（`symbols` 数组按元素展开，可选 `checkpoint` 省略时不出现 `--load_checkpoint`）。本目录的 wrapper 只用于最小环境/可运行性检查，不是生产调用的实现。
+
 ## 2. 所需环境与设备
 
-- 已安装的 HotPP 环境：在仓库根执行 `pip install -e .` 或按 `README.md` 的 uv 流程安装；发行包名 `miaonet`，import/CLI 名 `hotpp`。
+- 已安装的 HotPP 环境：在仓库根执行 `pip install -e .` 或按 `README.md` 的 uv 流程安装；发行包名 `miaonet`，import/CLI 名 `hotpp`。Studio 生产调用使用环境中注册的 `hotpp` 可执行文件（`setup.py` console script），本目录用例用等价的 `python -m hotpp.entrypoints.main` 入口做检查。
 - Python >= 3.8（验证栈 Python 3.12）；`numpy`、`ase`、`PyYAML`、`torch`、`pytorch_lightning`、`hotpp` 均可导入。
 - **NVIDIA GPU 与匹配的 CUDA 驱动**：三个用例都要求 `torch.cuda.is_available()` 为真，因为 Studio `hotpp.eval`/`hotpp.export` 适配器固定 `--device cuda`，训练配置 `input.yaml` 也使用 `device: cuda`。没有 CUDA 设备时用例以退出码 2 报告 `blocked`。
 - 并行：单进程串行（`Data.numWorkers: 0`；eval 用例额外传 `--num_workers 0` 以避免为 3 个结构启动 worker 进程）。不需要多卡/MPI。
