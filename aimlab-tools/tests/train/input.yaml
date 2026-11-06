@@ -1,0 +1,64 @@
+# Minimal HotPP training configuration for the AimLab integration case.
+#
+# Provenance (all values come from tracked files of this repository):
+# - Model/optimizer shape follows the small validated configuration in
+#   benchmarks/training_fast_20260911/best_input.yaml (nEmbedding 16, nLayer 1,
+#   nHidden 16, besselMLP nBasis 8).
+# - Data keys follow the ase parser in hotpp/data/parser.py and the examples
+#   in examples/carbon/input.yaml and example_lr/charged-dimer/sr/input.yaml.
+# - The budget is reduced to one epoch on the tracked charged-dimer subset so
+#   the case only proves that training runs; it is not an accuracy test.
+#
+# Required resources (copied next to this file by run-test.py):
+#   data/train-id0.xyz  <- example_lr/charged-dimer/data/train-id0.xyz
+#   data/test-id0.xyz   <- example_lr/charged-dimer/data/test-id0.xyz
+cutoff: 5.0
+seed: 0
+device: cuda
+precision: float
+strategy: auto
+Data:
+  type: ase
+  path: data
+  trainSet: train-id0.xyz
+  testSet: test-id0.xyz
+  trainBatch: 4
+  testBatch: 3
+  numWorkers: 0
+  pinMemory: false
+  batchType: structure
+Model:
+  net: miao
+  nEmbedding: 16
+  nLayer: 1
+  nHidden: 16
+  maxRWay: 2
+  maxOutWay: 2
+  activateFn: silu
+  CutoffLayer:
+    type: poly
+    p: 5
+  RadialLayer:
+    type: besselMLP
+    nBasis: 8
+    nHidden: [16, 16]
+    activateFn: silu
+Train:
+  warmupSteps: 0
+  allowMissing: false
+  targetProp: [energy, forces]
+  weight: [1.0, 1.0]
+  maxEpoch: 1
+  maxStep: 10000000
+  logInterval: 1
+  evalEpochInterval: 1
+  evalStepInterval: 1.0
+  evalTest: false
+  Optimizer:
+    type: AdamW
+    amsGrad: true
+    weightDecay: 0.0
+    learningRate: 0.001
+  LrScheduler:
+    type: constant
+  emaDecay: 0.0

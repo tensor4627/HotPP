@@ -1,0 +1,5 @@
+# The repository-root .gitignore ignores directories named `tests/` (see the
+# `tests/` rule used for local experiments). The AimLab internal tool standard
+# requires this declaration to keep its cases under aimlab-tools/tests/, so
+# re-include that directory here instead of editing the existing root file.
+!tests/
