@@ -12,7 +12,7 @@ HotPP（High order tensor Passing Potential）用于训练、评估与导出等�
 
 ## 生产调用声明
 
-Studio 侧的生产调用以 `manifest.json` 的 `functions[].operation.command` 为准：`{executable:hotpp}` 是所选用户环境注册的 `hotpp` 可执行文件（`setup.py` 的 console_scripts 生成，与 Studio `adapters.py` 的 `executable("hotpp")` 一致）；`{input-yaml}`、`{model-file}`、`{dataset-file}`、`{checkpoint}`、`{symbols}` 是已声明的输入/参数 token。`symbols` 数组按元素展开为多个 argv；可选参数 `checkpoint` 省略时 `--load_checkpoint` 与 `{checkpoint}` 都不出现。安装后直接运行下文的 `hotpp ...` 命令与生产声明等价。
+生产调用以 `manifest.json` 的 `functions[].operation.command` 为准：`{executable:hotpp}` 是所选用户环境注册的 `hotpp` 可执行文件（`setup.py` 的 console_scripts 生成，由契约 `{executable:hotpp}` token 绑定）；`{input-yaml}`、`{model-file}`、`{dataset-file}`、`{checkpoint}`、`{symbols}` 是已声明的输入/参数 token。`symbols` 数组按元素展开为多个 argv；可选参数 `checkpoint` 省略时 `--load_checkpoint` 与 `{checkpoint}` 都不出现。安装后直接运行下文的 `hotpp ...` 命令与生产声明等价。
 
 ## 安装
 

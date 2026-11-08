@@ -24,9 +24,9 @@ description: 安装、配置并运行 HotPP 训练/评估/导出（Studio engine
 ## 2. 所需上下文
 
 - 本仓库（HotPP 源码）的 `hotpp/` 包、`setup.py`、`requirements.txt`、`uv.toml`、`README.md` 的「Installation」章节；
-- 目标机器已具备 NVIDIA GPU 与匹配的 CUDA 驱动；Studio 的 `hotpp.eval`/`hotpp.export` 适配器固定 `--device cuda`，训练设备由配置的 `device` 字段决定；
+- 目标机器已具备 NVIDIA GPU 与匹配的 CUDA 驱动；工具接入契约声明 hotpp.eval/hotpp.export 固定 `--device cuda`，训练设备由配置的 `device` 字段决定；
 - 用户环境中的一个 Python 解释器（hotpp-fast 验证栈为 Python 3.12），以及为该解释器安装好的依赖；
-- Studio 环境需注册可执行文件 `hotpp`（`setup.py` 的 console_scripts：`hotpp = hotpp.entrypoints.main:main`）。生产调用声明用 `{executable:hotpp}` 引用它，与 Studio `adapters.py` 的 `executable(environment, "hotpp")` 一致。
+- Studio 环境需注册可执行文件 `hotpp`（`setup.py` 的 console_scripts：`hotpp = hotpp.entrypoints.main:main`）。生产调用声明用 `{executable:hotpp}` 引用它，由契约 `{executable:hotpp}` token 绑定。
 
 ## 3. 安装
 
@@ -48,10 +48,10 @@ hotpp -v
 
 `manifest.json` 的 `functions[].operation.command` 描述**生产调用**，其 token 规则与 Studio 内部标准的 §3.5 一致：
 
-- `{executable:hotpp}`：Studio 用户环境中注册的 `hotpp` 可执行文件（`setup.py` 的 console_scripts 条目 `hotpp = hotpp.entrypoints.main:main`，与 `adapters.py` 的 `executable(environment, "hotpp")` 一致）；
+- `{executable:hotpp}`：Studio 用户环境中注册的 `hotpp` 可执行文件（`setup.py` 的 console_scripts 条目 `hotpp = hotpp.entrypoints.main:main`，由契约 `{executable:hotpp}` token 绑定）；
 - `{input-yaml}`、`{model-file}`、`{dataset-file}`、`{checkpoint}`、`{symbols}`：本功能声明的输入/参数值。其中 `model-file`、`dataset-file`、`checkpoint` 是 engine-contracts.json 的 `input_file_parameters`：值是任务 files entries 中真实文件的**保留基名**；
 - 数组参数 `symbols` 按元素展开为多个 argv token；
-- 可选参数 `checkpoint` 省略时，`--load_checkpoint` 与 `{checkpoint}` 两个 token 都不出现（Studio `adapters.py` 的条件追加行为）；
+- 可选参数 `checkpoint` 省略时，`--load_checkpoint` 与 `{checkpoint}` 两个 token 都不出现（工具接入契约对可选参数省略时 flag 与值一并省略的规则）；
 - 工作目录统一为 `{workdir}`，生产命令在该目录执行，产物写在该目录内。
 
 安装后也可直接以 `hotpp ...` 运行同一条命令；第 6 节的接入测试用例使用等价的 `python -m hotpp.entrypoints.main ...` 做环境/可运行性检查，不冒充生产调用。
@@ -63,7 +63,7 @@ hotpp -v
 直接运行：hotpp train -i input.yaml -o model
 ```
 
-- 必需输入：`input.yaml`（声明 input id `input-yaml`；Studio hotpp.train 适配器的 required_inputs）。配置支持 `Data`/`Model`/`Train` 字段，训练数据由配置里的 `Data.type`、`Data.path`、`Data.trainSet`、`Data.testSet` 引用，必须能在工作目录中解析。
+- 必需输入：`input.yaml`（声明 input id `input-yaml`；engine-contracts.json hotpp.train 的 required_inputs）。配置支持 `Data`/`Model`/`Train` 字段，训练数据由配置里的 `Data.type`、`Data.path`、`Data.trainSet`、`Data.testSet` 引用，必须能在工作目录中解析。
 - 可选参数：`checkpoint`（Lightning `.ckpt` 续训文件的保留基名）。存在时生产命令追加 `--load_checkpoint {checkpoint}`；省略时从随机初始化开始训练。
 - 产出：`model/best.pt`（eager 模型，`torch.load(..., weights_only=False)` 可载入）、`model/best.ckpt`、`metadata.yaml`（cutoff/elements/ground_energy/std/mean/nNeighbor）、`log.txt`。
 - `Train.maxEpoch`/`Train.maxStep` 是训练预算字段，源默认值很长；短验证必须显式给小预算，不要沿用 10000 epoch / 1e6 step。
@@ -76,7 +76,7 @@ hotpp -v
 ```
 
 - 必需参数：`model-file`（完整 eager 模型的保留基名，通常就是训练产出的 `model/best.pt`）与 `dataset-file`（ASE 可读 `.xyz`/`.traj` 的保留基名）。两者分别对应 engine 参数 `model_file` 与 `dataset_file`，在生产命令里落在 `-m`/`-d`。
-- 设备与数据类型由适配器固定为 `cuda` 与 `ase`；`properties` 保持 CLI 默认的 `energy` 与 `forces`，Studio 当前不传 properties 覆盖。
+- 设备与数据类型由适配器固定为 `cuda` 与 `ase`；`properties` 保持 CLI 默认的 `energy` 与 `forces`，Studio 生产命令当前不传 properties 覆盖。
 - 产出（写在工作目录）：`output_energy.npy`、`output_forces.npy`、`target_energy.npy`、`target_forces.npy`、`n_atoms.npy`。
 
 ### 4.3 导出（hotpp.export）

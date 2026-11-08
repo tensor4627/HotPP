@@ -10,7 +10,7 @@
       "pytorch-lightning==2.6.5（与 requirements.txt 一致）",
       "numpy>=1.26,<3、ase==3.26.0、PyYAML==6.0.3、scipy>=1.11,<2、matplotlib>=3.8,<4、tqdm>=4.66,<5",
       "tensorboard>=2.18,<3、tensorboardX==2.6.5（训练日志）",
-      "NVIDIA GPU 与匹配的 CUDA 驱动；Studio hotpp.eval/hotpp.export 适配器固定 --device cuda",
+      "NVIDIA GPU 与匹配的 CUDA 驱动；工具接入契约声明 hotpp.eval/hotpp.export 固定 --device cuda",
       "安装入口：在仓库根执行 pip install -e .（发行包名为 miaonet，import/CLI 名为 hotpp；README「Installation」）",
       "Studio 环境需注册可执行文件 hotpp（setup.py console_scripts：hotpp = hotpp.entrypoints.main:main）；生产命令以 {executable:hotpp} 引用该可执行文件"
     ],
@@ -27,7 +27,7 @@
     {
       "id": "hotpp.train",
       "name": "HotPP 训练（hotpp train）",
-      "description": "用 YAML 配置训练 HotPP 等变张量势模型。生产命令 `{executable:hotpp} train -i {input-yaml} -o model`（Studio adapters.py 的 argv 为 `hotpp train -i input.yaml -o model`；提供 checkpoint 参数时追加 `--load_checkpoint {checkpoint}`），产出 eager 模型 model/best.pt、checkpoint model/best.ckpt 与训练统计 metadata.yaml。",
+      "description": "用 YAML 配置训练 HotPP 等变张量势模型。生产命令 `{executable:hotpp} train -i {input-yaml} -o model`（工具接入契约规定的生产 argv 为 `hotpp train -i input.yaml -o model`；提供 checkpoint 参数时追加 `--load_checkpoint {checkpoint}`），产出 eager 模型 model/best.pt、checkpoint model/best.ckpt 与训练统计 metadata.yaml。",
       "engine": "hotpp.train",
       "entrypoint": "hotpp/entrypoints/main.py",
       "inputs": [
@@ -86,11 +86,11 @@
         {
           "id": "checkpoint",
           "type": "string",
-          "description": "可选续训 checkpoint 的文件基名（PyTorch Lightning .ckpt）。对应 engine-contracts.json 的 input_file_parameter checkpoint：值必须是任务 files entries 中某个真实文件的保留基名。提供时生产命令追加 `--load_checkpoint {checkpoint}`；省略时该可选 argv 段不出现（Studio adapters.py 条件追加 --load_checkpoint）。",
+          "description": "可选续训 checkpoint 的文件基名（PyTorch Lightning .ckpt）。对应 engine-contracts.json 的 input_file_parameter checkpoint：值必须是任务 files entries 中某个真实文件的保留基名。提供时生产命令追加 `--load_checkpoint {checkpoint}`；省略时该可选 argv 段不出现（工具接入契约规定：省略时该 flag 与值一并省略）。",
           "required": false,
           "default": null,
           "default_behavior": "省略时不加载 checkpoint：生产命令不包含 --load_checkpoint 与 {checkpoint}，按配置从随机初始化开始训练并从第 0 步计数。",
-          "default_source": "Studio worker adapters.py 的 hotpp.train 分支：仅当 parameters.checkpoint 存在时追加 --load_checkpoint；engine-contracts.json hotpp.train 将其列为 input_file_parameters。",
+          "default_source": "references/engine-contracts.json#/engines/hotpp.train 的 required_parameters/input_file_parameters：仅当 parameters.checkpoint 存在时追加 --load_checkpoint；engine-contracts.json hotpp.train 将其列为 input_file_parameters。",
           "display": {
             "priority": 60,
             "advanced": true,
@@ -118,7 +118,7 @@
     {
       "id": "hotpp.eval",
       "name": "HotPP 评估（hotpp eval）",
-      "description": "在 ASE 数据集上评估已训练的 HotPP 模型（默认 properties 为 energy 与 forces）。生产命令 `{executable:hotpp} eval -m {model-file} -d {dataset-file} --device cuda --datatype ase`（与 Studio adapters.py 的 argv 一致），产出预测与目标 .npy 数组。",
+      "description": "在 ASE 数据集上评估已训练的 HotPP 模型（默认 properties 为 energy 与 forces）。生产命令 `{executable:hotpp} eval -m {model-file} -d {dataset-file} --device cuda --datatype ase`（与 工具接入契约规定的生产 argv 一致），产出预测与目标 .npy 数组。",
       "engine": "hotpp.eval",
       "entrypoint": "hotpp/entrypoints/main.py",
       "inputs": [],
@@ -187,7 +187,7 @@
         {
           "id": "dataset-file",
           "type": "string",
-          "description": "评估数据集（ASE 可读的 .xyz/.traj，含 energy/forces 标签）的文件基名。对应 engine-contracts.json hotpp.eval 的 required parameter / input_file_parameter dataset_file（别名 dataset.file、inputs.dataset_file）：值必须匹配任务 files entries 中某个真实文件的保留基名，生产命令由 -d 传入。datatype 固定 ase，properties 保持默认 energy 与 forces（Studio 当前不传 properties 覆盖）。",
+          "description": "评估数据集（ASE 可读的 .xyz/.traj，含 energy/forces 标签）的文件基名。对应 engine-contracts.json hotpp.eval 的 required parameter / input_file_parameter dataset_file（别名 dataset.file、inputs.dataset_file）：值必须匹配任务 files entries 中某个真实文件的保留基名，生产命令由 -d 传入。datatype 固定 ase，properties 保持默认 energy 与 forces（Studio 生产命令当前不传 properties 覆盖）。",
           "required": true,
           "display": {
             "priority": 100,
@@ -218,7 +218,7 @@
     {
       "id": "hotpp.export",
       "name": "HotPP 导出（hotpp freeze）",
-      "description": "把已训练的 eager 模型导出为 ASE 与 LAMMPS 两个 TorchScript 推理产物。生产命令 `{executable:hotpp} freeze {model-file} -s {symbols} -o infer.pt --double -d cuda`（与 Studio adapters.py 的 argv 一致，symbols 数组按元素展开），产出 ase-infer.pt 与 lammps-infer.pt。",
+      "description": "把已训练的 eager 模型导出为 ASE 与 LAMMPS 两个 TorchScript 推理产物。生产命令 `{executable:hotpp} freeze {model-file} -s {symbols} -o infer.pt --double -d cuda`（与 工具接入契约规定的生产 argv 一致，symbols 数组按元素展开），产出 ase-infer.pt 与 lammps-infer.pt。",
       "engine": "hotpp.export",
       "entrypoint": "hotpp/entrypoints/main.py",
       "inputs": [],
