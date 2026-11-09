@@ -153,13 +153,13 @@ def prepare_run(case_dir, run_name: str, repository_root) -> Path:
     """Create a fresh isolated run directory below the current working directory.
 
     The directory name is fixed so the promised outputs stay predictable. Any
-    previous directory with that name is removed first; tracked resources are
-    only ever copied, never modified.
+    previous directory with that name is refused; tracked resources are only
+    ever copied, never modified. Preserve prior evidence and select a new root.
     """
     case_dir = Path(case_dir).resolve()
     run_root = Path.cwd().resolve() / run_name
     if run_root.exists():
-        shutil.rmtree(run_root)
+        raise Blocked("run directory already exists; preserve evidence and select a fresh working directory: " + str(run_root))
     run_root.mkdir(parents=True)
     shutil.copyfile(case_dir / "input.yaml", run_root / "input.yaml")
     data_dir = run_root / "data"

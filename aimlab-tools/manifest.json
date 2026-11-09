@@ -12,7 +12,9 @@
       "tensorboard>=2.18,<3、tensorboardX==2.6.5（训练日志）",
       "NVIDIA GPU 与匹配的 CUDA 驱动；工具接入契约声明 hotpp.eval/hotpp.export 固定 --device cuda",
       "安装入口：在仓库根执行 pip install -e .（发行包名为 miaonet，import/CLI 名为 hotpp；README「Installation」）",
-      "Studio 环境需注册可执行文件 hotpp（setup.py console_scripts：hotpp = hotpp.entrypoints.main:main）；生产命令以 {executable:hotpp} 引用该可执行文件"
+      "Studio 环境需注册可执行文件 hotpp（setup.py console_scripts：hotpp = hotpp.entrypoints.main:main）；生产命令以 {executable:hotpp} 引用该可执行文件",
+      "联用环境按实际模式配置：ASE/LAMMPS TorchScript 与 PyDyn 普通/优化 eager 不同；运行依赖、dtype、原子编号与完整组约束见 aimlab-tools/runtime-composition.md。导出成功或 CPU reload 不证明 MD 联用。",
+      "新增联合测试在选定 Linux/WSL 环境运行；ASE 路线需 Torch/ASE 和所选 CUDA；LAMMPS 路线另需实际包含 pair_style miao 的版本化二进制、兼容 LibTorch/C++ ABI/CUDA，不能以存在接口源码代替安装。"
     ],
     "parallelism": {
       "supported": [
@@ -288,7 +290,9 @@
         "failure_handling": "保留导出产物与退出码；先核对 model-file 基名是否匹配任务输入 files entries、符号数组是否覆盖训练元素、CUDA 设备，再重试。--double 与 -d cuda 是 Studio 适配器固定行为，不能按教程的 CPU/float32 默认替代。"
       },
       "tests": [
-        "hotpp.export.basic"
+        "hotpp.export.basic",
+        "hotpp.export.ase-md",
+        "hotpp.export.lammps-md"
       ]
     }
   ],
@@ -412,7 +416,100 @@
           "ase-infer.pt 的第一个参数为 float64，符合 --double 的导出契约。",
           "wrapper 退出码 0 且输出以 HOTPP_AIMLAB_TEST_RESULT 开头的 status=passed 记录。"
         ]
+      },
+      {
+        "id": "hotpp.export.ase-md",
+        "function_id": "hotpp.export",
+        "directory": "aimlab-tools/tests/joint-md",
+        "instructions": "aimlab-tools/tests/joint-md/README.md",
+        "entrypoint": "aimlab-tools/tests/joint-md/run-test.py",
+        "resources": [
+          "aimlab-tools/tests/joint-md",
+          "aimlab-tools/tests/export",
+          "aimlab-tools/tests/hotpp_test_common.py",
+          "example_lr/charged-dimer/data/train-id0.xyz",
+          "example_lr/charged-dimer/data/test-id0.xyz",
+          "interface/ase/hotase.py",
+          "hotpp",
+          "setup.py",
+          "requirements.txt",
+          "uv.toml"
+        ],
+        "expected_outputs": [
+          {
+            "path": "receipt.json",
+            "format": "json",
+            "description": "真实 ase 目标的环境、源码和模型哈希、步数及 passed/failed/blocked 回执。"
+          },
+          {
+            "path": "observations.json",
+            "format": "json",
+            "description": "通过实际 MD 计算取得的有限 E/F 或 thermo 观察值。"
+          },
+          {
+            "path": "trajectory.extxyz",
+            "format": "extxyz",
+            "description": "实际完成两步 MD 的结构与受力产物。"
+          }
+        ],
+        "pass_criteria": [
+          "前置 hotpp.export.basic 在独立工作目录真实生成所选 ASE 或 LAMMPS 语义归档；明确 --model、--model-sha256、--precision float64、--device cuda、--consumer ase、--steps 2、--timeout 90 和全新 --out；具体命令见用例说明。",
+          "归档哈希及所有浮点参数 dtype 与请求一致，不转换模型、不替换后端；所需环境/目标缺失以 blocked/退出码 2 记录。",
+          "真实 ase MD 通过实际 forcefield 接口完成恰好两步，能量、力及坐标或 thermo 有限，输出形状与原子数一致。",
+          "ASE 使用本仓库 MiaoCalculator 与 VelocityVerlet，trajectory.extxyz 和 observations.json 包含初态及两步的真实观察。",
+          "wrapper 退出码 0 且 receipt.json.status=passed；检查声明不替代实际执行，本轮科学运行 not_run。"
+        ]
+      },
+      {
+        "id": "hotpp.export.lammps-md",
+        "function_id": "hotpp.export",
+        "directory": "aimlab-tools/tests/joint-md",
+        "instructions": "aimlab-tools/tests/joint-md/README.md",
+        "entrypoint": "aimlab-tools/tests/joint-md/run-test.py",
+        "resources": [
+          "aimlab-tools/tests/joint-md",
+          "aimlab-tools/tests/export",
+          "aimlab-tools/tests/hotpp_test_common.py",
+          "example_lr/charged-dimer/data/train-id0.xyz",
+          "example_lr/charged-dimer/data/test-id0.xyz",
+          "hotpp",
+          "setup.py",
+          "requirements.txt",
+          "uv.toml",
+          "interface/lammps/src",
+          "interface/lammps/cmake/CMakeLists.txt"
+        ],
+        "expected_outputs": [
+          {
+            "path": "receipt.json",
+            "format": "json",
+            "description": "真实 lammps 目标的环境、源码和模型哈希、步数及 passed/failed/blocked 回执。"
+          },
+          {
+            "path": "observations.json",
+            "format": "json",
+            "description": "通过实际 MD 计算取得的有限 E/F 或 thermo 观察值。"
+          },
+          {
+            "path": "final.dump",
+            "format": "LAMMPS dump",
+            "description": "实际完成两步 MD 的结构与受力产物。"
+          }
+        ],
+        "pass_criteria": [
+          "前置 hotpp.export.basic 在独立工作目录真实生成所选 ASE 或 LAMMPS 语义归档；明确 --model、--model-sha256、--precision float64、--device cuda、--consumer lammps、--steps 2、--timeout 90 和全新 --out；具体命令见用例说明。",
+          "归档哈希及所有浮点参数 dtype 与请求一致，不转换模型、不替换后端；所需环境/目标缺失以 blocked/退出码 2 记录。",
+          "真实 lammps MD 通过实际 forcefield 接口完成恰好两步，能量、力及坐标或 thermo 有限，输出形状与原子数一致。",
+          "LAMMPS 使用明确所选 pair_style miao 单进程二进制；GPU 输出标记、最终 Step=2、final.dump 原子数与有限受力全部核对。",
+          "wrapper 退出码 0 且 receipt.json.status=passed；检查声明不替代实际执行，本轮科学运行 not_run。",
+          "明确传入 --lammps-sha256 绑定所选二进制；运行前后哈希一致，原生设备选择与请求一致，CPU/CUDA 不互相冒充。"
+        ]
       }
+    ]
+  },
+  "guidance": {
+    "configuration": [
+      "aimlab-tools/runtime-composition.md"
     ]
   }
 }

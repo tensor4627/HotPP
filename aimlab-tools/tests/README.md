@@ -1,5 +1,7 @@
 # HotPP AimLab 接入测试总介绍
 
+新增导出产物的 [ASE/LAMMPS 联合消费入口](joint-md/README.md)，对应 `hotpp.export.ase-md` / `hotpp.export.lammps-md`。它们依赖先完成 `hotpp.export.basic`，重新加载指定哈希产物并执行真实 MD；现有三个单工具用例仍各自独立。具体接口和运行依赖见 [联用指导](../runtime-composition.md)。本轮声明更新未运行科学测试，不能用定义检查代替联合验收。
+
 本目录是 `aimlab-tools` 声明中的测试总入口，随 HotPP 仓库提交。测试只验证**用户运行环境可用**与**声明的计算可运行**：安装与依赖、CUDA 设备、真实入口调用、退出状态和产物结构。它们不验证代码正确性、数值精度、收敛性或科学结论；这些由 HotPP 仓库自身的发布/回归流程负责（本仓库的 pytest 套件位于 `unittests/`，是有意不纳入本最小接入包的代码正确性回归；`test/` 下是本地被 git 忽略的实验产物，不属于声明闭包）。
 
 ## 1. 功能 → 用例目录
@@ -9,6 +11,8 @@
 | `hotpp.train` | `hotpp.train` | `hotpp train` | `hotpp.train.basic` | `aimlab-tools/tests/train/` | `aimlab-tools/tests/train/run-test.py` |
 | `hotpp.eval` | `hotpp.eval` | `hotpp eval` | `hotpp.eval.basic` | `aimlab-tools/tests/eval/` | `aimlab-tools/tests/eval/run-test.py` |
 | `hotpp.export` | `hotpp.export` | `hotpp freeze` | `hotpp.export.basic` | `aimlab-tools/tests/export/` | `aimlab-tools/tests/export/run-test.py` |
+| `hotpp.export` | `hotpp.export` | ASE MiaoCalculator + VelocityVerlet | `hotpp.export.ase-md` | `aimlab-tools/tests/joint-md/` | `aimlab-tools/tests/joint-md/run-test.py --consumer ase` |
+| `hotpp.export` | `hotpp.export` | LAMMPS pair_style miao + nve | `hotpp.export.lammps-md` | `aimlab-tools/tests/joint-md/` | `aimlab-tools/tests/joint-md/run-test.py --consumer lammps` |
 
 共用的环境探测与隔离目录逻辑在 `aimlab-tools/tests/hotpp_test_common.py`；每个用例目录另有自己的说明 `README.md` 和最小训练配置 `input.yaml`。
 
@@ -36,7 +40,7 @@
 
 ## 4. 执行方式与顺序
 
-三个用例相互独立、可任意顺序执行；建议顺序为 train → eval → export，便于先确认训练环境。建议在一个全新的空工作目录中运行（wrapper 会在当前工作目录创建固定命名的隔离目录；已存在的同名目录会被删除重建）：
+三个用例相互独立、可任意顺序执行；建议顺序为 train → eval → export，便于先确认训练环境。建议在一个全新的空工作目录中运行（wrapper 会在当前工作目录创建固定命名的隔离目录；已存在的同名目录会被拒绝，保留原证据并选择新的工作目录）：
 
 ```text
 cd <empty work dir>
@@ -82,5 +86,5 @@ python <repo-root>/aimlab-tools/tests/export/run-test.py
 
 - 每次执行保留完整 stdout/stderr（训练日志会直接输出）与 wrapper 的最终 `HOTPP_AIMLAB_TEST_RESULT {...}` JSON 行；记录用例 id、状态、退出码、运行环境（Python/torch/CUDA 版本与设备名，JSON 中 `environment` 字段）、运行目录和产物路径。
 - 状态与退出码：`passed`=0、`failed`=1、`blocked`=2。`blocked` 表示环境缺依赖/缺 CUDA/入口不可用；`failed` 表示真实执行或产物检查不满足；不得把 `blocked` 记成 `passed`，也不得用文档或声明检查代替真实测试。
-- 未通过时保留 `run-*/` 目录、日志与失败退出码，先排查数据/模型路径、CUDA 与依赖版本、输入配置字段，再重新执行（wrapper 会重建同名隔离目录）；重试记录应保留之前的失败事实。
+- 未通过时保留 `run-*/` 目录、日志与失败退出码，先排查数据/模型路径、CUDA 与依赖版本、输入配置字段，再重新执行（wrapper 会拒绝已有同名目录，应选择新的空工作目录）；重试记录应保留之前的失败事实。
 - 运行产物只写入当前工作目录的 `run-*/`，不要写入或覆盖仓库内已跟踪的资料文件。

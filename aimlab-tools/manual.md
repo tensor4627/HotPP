@@ -1,5 +1,7 @@
 # HotPP 操作手册（AimLab 内部工具声明）
 
+MD 联用的实际接口、加载模式、构建/导出/运行依赖、元素与精度约定及完整组验收责任见 [联用指导](runtime-composition.md)。导出后通过 [联合用例](tests/joint-md/README.md) 在实际 ASE/LAMMPS 目标加载同一哈希产物并执行有界 MD；普通 PyDyn 与优化 eager 模式使用各自声明的消费端接口，不能仅凭 `.pt` 后缀互换。当前材料更新没有运行科学测试，也没有配置或激活任何用户环境。
+
 HotPP（High order tensor Passing Potential）用于训练、评估与导出等变张量势模型。本手册只覆盖本仓库声明的三个 Studio engine 路由，操作细节以仓库源码和 `README.md` 为准；机器声明见 [manifest.json](manifest.json)，交付/操作 skill 见 [SKILL.md](SKILL.md)，测试入口见 [tests/README.md](tests/README.md)。
 
 ## 用途

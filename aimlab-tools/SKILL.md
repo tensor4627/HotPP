@@ -9,6 +9,8 @@ description: 安装、配置并运行 HotPP 训练/评估/导出（Studio engine
 
 机器可读声明是同一目录下的 `manifest.json`；人类精简手册见 [manual.md](manual.md)；测试总入口见 [tests/README.md](tests/README.md)。三者路径均相对于本文件。
 
+涉及 MD 联用时必须读取 [联用接口、模式与环境要求](runtime-composition.md)，区分 ASE/LAMMPS TorchScript、普通 PyDyn 与优化 PyDyn eager 路线。开发者交付接口事实、使用指导和最小用例；Studio 负责用户所选完整依赖组的兼容环境及真实联合验收。配对通过不等于 HotPP + MD + 采样三方通过。
+
 ## 1. 适用任务与边界
 
 适用于以下三类任务（Studio engine 标识与功能 id 相同）：
@@ -19,7 +21,7 @@ description: 安装、配置并运行 HotPP 训练/评估/导出（Studio engine
 | 评估 | `hotpp.eval` | `hotpp eval` | `output_energy.npy`、`output_forces.npy`、`target_*.npy`、`n_atoms.npy` |
 | 导出 | `hotpp.export` | `hotpp freeze` | `ase-infer.pt`、`lammps-infer.pt` |
 
-本 skill 只覆盖上述三个功能的接入与最小运行验证，不承担代码正确性、数值精度、收敛性或科学结论。HotPP 的完整回归、边界与精度测试属于上游仓库的发布流程。
+本 skill 覆盖上述三个功能及其声明的导出产物 MD 消费测试，不承担代码正确性、数值精度、收敛性或科学结论。HotPP 的完整回归、边界与精度测试属于上游仓库的发布流程。
 
 ## 2. 所需上下文
 
@@ -90,6 +92,8 @@ hotpp -v
 - `--double` 与 `-d cuda` 是 Studio 适配器的固定行为；不要以教程中的 CPU/float32 默认值替代。
 - 产出：`ase-infer.pt`（ASE 原子序数语义，保存时未做嵌入重映射）与 `lammps-infer.pt`（按 symbols 重映射嵌入的 LAMMPS 语义产物）。两者语义不同，不能互换使用。
 
+- `torch.jit.load` 成功不证明 MD 可运行；须在实际目标重新加载同一哈希产物并经过真实受力接口。普通 PyDyn 模型输入默认 FP32，而本导出固定 FP64，兼容性仍须验证；不得静默转精度或替换归档。优化 PyDyn 使用可信 eager 模型和 `PreparedInference`，不是上述 TorchScript 归档。
+
 ## 5. 工作目录与资源管理
 
 - 每个任务必须使用独立、全新或已确认未被占用的工作目录；命令输出（`model/`、`*.npy`、`*infer.pt`、`metadata.yaml`、`log.txt`）都落在其中。
@@ -108,6 +112,8 @@ python aimlab-tools/tests/export/run-test.py
 ```
 
 每个用例把固定命名的隔离目录（`run-train/`、`run-eval/`、`run-export/`）建在当前工作目录下，因此建议在一个新的空目录中执行。用例说明、资源位置、预期输出与逐项通过标准见 [tests/README.md](tests/README.md) 及各用例目录的 `README.md`。
+
+导出后按 [真实 MD 消费用例](tests/joint-md/README.md) 选择 ASE 或已配置的 LAMMPS 目标，指定产物、SHA256、dtype/device 和全新输出目录。PyDyn 消费端及三方组合按联用指导在对应完整运行环境验证；不将单工具测试结果升级为组级就绪。
 
 环境缺依赖或没有 CUDA 设备时用例以退出码 2 报告 `blocked`；执行或产物检查失败时以退出码 1 报告 `failed`；全部通过时为 0 和 `status=passed`。
 
