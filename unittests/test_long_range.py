@@ -68,6 +68,9 @@ def fresh(data):
 ])
 def test_model_energy_force_strain_training_and_roundtrip(method, targets):
     model, data = build(method, targets), batch()
+    if method == "ewald":
+        # The solver's normalization is not part of its state_dict.
+        assert model.models["main"].lr_model.norm_factor == 1.0
     props = ["energy", "forces", "virial", "stress", "site_energy"]
     ref = model(fresh(data), props, False)
     assert ref["energy_lr"].shape == (1,)

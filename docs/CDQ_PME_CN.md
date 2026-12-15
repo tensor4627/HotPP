@@ -48,7 +48,9 @@ Train:
 - `quadrupole_p` 的形状为 `[N, 3, 3]`。从读出张量减去迹的三分之一乘单位阵，得到无迹张量 $Q$。
 - 四极项在网格上加入 $\tfrac12 Q:\nabla\nabla W$，在倒空间对应 $-\tfrac12 k^T Q k$。电荷、偶极、四极矩共用一个密度网格，保留交叉作用。网格投影只取对称部分。
 - 为兼容已有 CDQ 权重，自能修正使用整个无迹张量，包含反对称分量。每个原子的该项为 $-2\alpha^5\lVert Q\rVert_F^2/(5\sqrt{\pi})$，与其他 PME 项共同乘以 `norm_factor`。
-- Ewald 将四极项和电荷合并为实部振幅 $q-\tfrac12 k^T Q k$，偶极贡献为 $i k\cdot d$。四极自能为 $-\lVert Q\rVert_F^2/[10\sigma^5(2\pi)^{3/2}]$，和倒空间求和一起乘以 `norm_factor`。Ewald 保留本分支的默认值 `90.0474`。从其他实现迁移时应核对训练时的取值，该系数不在 Ewald 的 `state_dict` 中。若原模型使用 `1.0`，请在创建训练或推理运行时前设置 `model.models["main"].lr_model.norm_factor = 1.0`。
+- Ewald 将四极项和电荷合并为实部振幅 $q-\tfrac12 k^T Q k$，偶极贡献为 $i k\cdot d$。四极自能为 $-\lVert Q\rVert_F^2/[10\sigma^5(2\pi)^{3/2}]$，和倒空间求和一起乘以 `norm_factor`。
+- MiaoNet 与上游 `lr` 分支一致，对所有多极矩组合显式使用 Ewald 的 `norm_factor=1.0`。PME 仍使用 `1/(2π)`。单独实例化底层 `Ewald()` 时，默认值仍为 `90.0474`。
+- Ewald 的 `state_dict` 不记录该系数。若用早期 `flash` 权重重建模型，请核对训练时的值。仅当原模型使用 `90.0474` 时，才在创建训练或推理运行时前设置 `model.models["main"].lr_model.norm_factor = 90.0474`。
 - 单精度下，网格累加顺序和总能量的舍入都可能影响力损失的梯度。核对时应使用相同权重、几何和标签，分别检查力、长程能量和四极矩头的参数梯度。
 
 ## 推理与验证

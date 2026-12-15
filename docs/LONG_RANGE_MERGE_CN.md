@@ -3,6 +3,9 @@
 下文记录 `024ed84` 合并时的状态。后续已接入单层 DPA4C+长程读出及 CUDA Graph 加速，
 当前使用方法与测速见[长程推理加速](LONG_RANGE_ACCELERATION_CN.md)。
 
+当前 MiaoNet 按上游 `lr` 的约定使用 Ewald 的 `norm_factor=1.0`。下文的历史测试数据沿用当时的参数。
+四极矩配置与权重迁移注意事项见[多极矩训练与推理](CDQ_PME_CN.md)。
+
 合并日期：2026-09-11。来源为官方远端 `origin/lr` 的
 `314472772ea3235a1ae86b984cbf7dec4edc8ad8`，已通过 `git ls-remote` 核对。
 合并前 `hotpp-fast` 为 `902c4fa`。采用保留双方历史的 merge，保留 `lr`
@@ -100,11 +103,11 @@ HOTPP_TEST_CUDA=1 python -m pytest unittests/test_inference.py -k cuda -q
 
 代码历史 `61aeb96` 的 Ewald 默认 `norm_factor=1`，到 `a81c8df` 改成了 `90.0474`。
 该值是普通 Python 属性，不在 Ewald 的 `state_dict` 中，示例 YAML 也没有记录它。
-本次合并保留 `lr` 当前默认值。**加载成功不等于复现了旧训练势**。
+`024ed84` 合并时使用了 `90.0474`。**加载成功不等于复现了旧训练势**。
 
 第一帧二聚体（23 原子）对照，单位为总能量 eV：
 
-| 示例 | 存档输出（FP32） | 当前默认（FP64） | 用历史 norm=1 重算能量 |
+| 示例 | 存档输出（FP32） | 合并时的默认值（FP64） | 用历史 norm=1 重算能量 |
 | --- | ---: | ---: | ---: |
 | charge / Ewald | -13963.1328125 | -13713.9111536 | -13963.1316413 |
 | charge+dipole / Ewald | -13963.1357422 | -13957.1688275 | -13963.1361900 |

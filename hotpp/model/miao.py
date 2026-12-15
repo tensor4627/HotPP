@@ -254,12 +254,14 @@ class MiaoNet(AtomicModule):
         self.lr_model = None
         if lr_method == "ewald":
             self.lr_model = Ewald(
-                    dl=1.0,
-                    sigma=1.0,
-                    exponent=1,
-                    compute_field=False,
-                    self_interaction=True,
-                )
+                dl=1.0,
+                sigma=1.0,
+                exponent=1,
+                compute_field=False,
+                self_interaction=True,
+                # Match upstream MiaoNet when rebuilding from a state_dict.
+                norm_factor=1.0,
+            )
         elif lr_method == "pme":
             self.lr_model = DifferentiablePME(
                 grid_space=0.28, alpha=[1 / (2**0.5 * 1.1069526756106463)],
