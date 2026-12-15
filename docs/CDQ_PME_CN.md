@@ -18,6 +18,7 @@ Train:
     mode: flash
     longRange: true
     cudaGraph: true
+    validation: true
 ```
 
 `Model.longRange.targetProp` 可选电荷、偶极和四极矩的任意非空组合。Ewald 和 PME 都支持下列配置。模型只创建所选多极矩的读出层。训练标签仍由 `Train.targetProp` 指定。
@@ -34,9 +35,9 @@ Train:
 
 普通训练可省略 `acceleration`。分组批处理可用 `mode: layout` 和 `longRange: true`，并关闭 `cudaGraph`。单卡 Flash 的通道、精度和录图条件见 [Flash 训练](TRAINING_FLASH_CN.md)。结构和网格分组频繁变化时，建议分别测试开启和关闭录图的耗时。
 
-改用 Ewald 时，将 `method` 改为 `ewald`，并设置 `cudaGraph: false`。两种求解器都支持 `layout`、`functional`、`compile` 和 `flash`。Ewald 和电荷、偶极模型沿用相同的优化策略。
+改用 Ewald 时，把 `method` 改为 `ewald` 即可。两种求解器都支持 `layout`、`functional`、`compile` 和 `flash`。训练录图和加速验证仅用于 Flash 模式。
 
-- 训练按结构批量计算半球倒格矢，复用相位的正弦和余弦。Flash 融合神经网络算子，长程部分使用批量张量运算。Ewald 支持推理录图，训练录图仍只适用于短程或 PME 模型。
+- Ewald 按批次准备半球整数索引，用每步的晶胞和坐标重算倒格矢与相位。PME 用融合算子计算七阶网格投影及力和位力损失所需的混合二阶导数。两者都支持训练和推理录图。
 - Ewald 的 `compile` 将网络、长程能量和力或应力求导放在同一张动态图中编译。启用四极矩时，损失使用图返回的预测值计算，以免编译器融合每原子能量归一化和相减，改变小残差。
 - 固定晶胞的 Ewald 推理缓存六个独立的波矢乘积。计算应力或维里时，从可求导晶胞重新计算这些量。切换晶胞时按原规则重新准备推理图。
 

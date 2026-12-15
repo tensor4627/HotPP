@@ -11,6 +11,9 @@ from torch.nn import functional as F
 from torch.autograd.function import once_differentiable
 
 from .fused_inference import _START, _BODY, _END
+from .inference import _InferenceMiaoNet
+from .layer.cutoff import PolynomialCutoff
+from .layer.radial import BesselPoly, MLPPoly
 from .utils import find_distances, res_add
 
 
@@ -20,8 +23,8 @@ class _Pullback(torch.autograd.Function):
         ctx.start = start
         ctx.save_for_backward(*args)
         if start is None:
-            from .fused_message import _vjp
-            return _vjp(*args)
+            from .training_adjoint import first_vjp
+            return first_vjp(*args)
         from .fused_endpoints import _vjp
         return _vjp(*args[:13], start, *args[13:])
 
@@ -61,10 +64,64 @@ def message(start, x, factors, u, topology):
     return _Message.apply(start, *x, *factors, u, *topology)
 
 
+class FlashMiaoNet(_InferenceMiaoNet):
+    """Batch the common radial prefix across layers within this forward."""
+
+    radial_indices = ()
+
+    def get_init_info(self, batch_data):
+        result = super().get_init_info(batch_data)
+        if not self.radial_indices:
+            return result
+        layers = [self.en_equivalent_blocks[i].node_block.graph_conv.radial_fn
+                  for i in self.radial_indices]
+        _, distances, _ = find_distances(batch_data)
+        # Keep the per-layer fallback for large batches. In particular,
+        # validation should not materialize an unbounded stack of activations.
+        rows = len(layers) * distances.numel()
+        channels = max(layers[0].mlp[0].weight.shape)
+        if rows > 32768 or rows * channels > 2**21:
+            return result
+        # Frequencies, weights and distances all stay in the derivative graph.
+        # Shared parameters accumulate gradients naturally through stack().
+        freqs = torch.stack([r.radial_fn.freqs for r in layers])[:, None, :]
+        d = distances.reshape(1, -1, 1)
+        basis = torch.sin(d * freqs) / (torch.where(d == 0., 1., d) * freqs)
+        weights = torch.stack([r.mlp[0].weight for r in layers])
+        hidden = F.silu(torch.bmm(basis, weights.transpose(1, 2)))
+        cutoff = layers[0].cutoff_fn(distances[:, None])
+        if "_flash_valid" in batch_data:
+            cutoff = cutoff * batch_data["_flash_valid"]
+        batch_data["_flash_radial"] = dict(zip(self.radial_indices, hidden.unbind())), cutoff
+        return result
+
+
+def _radial_indices(main, selected):
+    # Match only the exact Bessel -> linear -> SiLU prefix. A shared
+    # polynomial cutoff is evaluated once, after the per-layer affine maps.
+    chosen = []
+    for i in selected:
+        r = main.en_equivalent_blocks[i].node_block.graph_conv.radial_fn
+        if (type(r) is not MLPPoly or type(r.radial_fn) is not BesselPoly
+                or r.radial_fn.cutoff_fn is not None or type(r.cutoff_fn) is not PolynomialCutoff
+                or type(r.mlp) is not nn.Sequential or len(r.mlp) < 3
+                or type(r.mlp[0]) is not nn.Linear or r.mlp[0].bias is not None
+                or type(r.mlp[1]) is not nn.SiLU
+                or any(m._forward_hooks or m._forward_pre_hooks or m._backward_hooks
+                       for m in (r.radial_fn, r.cutoff_fn, r.mlp[0], r.mlp[1]))):
+            continue
+        if not chosen:
+            first = r
+        if r.cutoff_fn is first.cutoff_fn and r.mlp[0].weight.shape == first.mlp[0].weight.shape:
+            chosen.append(i)
+    return tuple(chosen) if len(chosen) > 1 else ()
+
+
 class _TrainNode(nn.Module):
-    def __init__(self, node, start):
+    def __init__(self, node, start, index):
         super().__init__()
         self.start = start
+        self.index = index
         self.graph_conv = node.graph_conv
         self.self_interact = node.self_interact
         self.non_linear = node.non_linear
@@ -79,12 +136,16 @@ class _TrainNode(nn.Module):
         _, d, u = find_distances(batch_data)
         x = [linear(node_info[r].movedim(1, -1)).contiguous()
              for r, linear in enumerate(conv.U.linear_list)]
-        factors = element_radial_factors(conv, d, batch_data)
+        prefix = batch_data.get("_flash_radial")
+        prepared = prefix is not None and self.index in prefix[0]
+        inputs = (prefix[0][self.index], prefix[1]) if prepared else None
+        factors = element_radial_factors(conv, d, batch_data, inputs)
         if factors is None:
+            prepared = False
             radial = conv.radial_fn(d)
             factors = tuple(layer(radial, batch_data).contiguous()
                             for layer in conv.rbf_mixing_list)
-        if "_flash_valid" in batch_data:
+        if not prepared and "_flash_valid" in batch_data:
             factors = tuple(f * batch_data["_flash_valid"] for f in factors)
         products = message(self.start, x, factors, u.contiguous(), batch_data["_fused_csr"])
         # Paths with the same output rank share one GEMM. Pack parameters
@@ -125,9 +186,10 @@ def install(model):
                 or any(m.out_features != width for m in conv.U.linear_list)
                 or any(m.linear.in_features != width for m in conv.tensor_product.linear_list)):
             continue
-        block.node_block = _TrainNode(node, start)
+        block.node_block = _TrainNode(node, start, index)
         selected.append(index)
     if not selected:
         raise ValueError("No supported Flash training blocks. Use layout for this model.")
     main._fused_topology = True
+    main.radial_indices = _radial_indices(main, selected)
     return tuple(selected)

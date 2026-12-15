@@ -41,15 +41,19 @@ def _compiler_source_location_compat():
         warnings.warn("Applied PyTorch SLoc null-location formatting compatibility fix for training compilation.", stacklevel=2)
 
 
-def training_layout(model):
+def training_layout(model, *, flash=False):
     """Build an equivalent layout sharing the original parameters and buffers."""
+    layout = _InferenceMiaoNet
+    if flash:
+        from .training_flash import FlashMiaoNet
+        layout = FlashMiaoNet
     variant = copy.deepcopy(model)
     if hasattr(variant, "models"):
         if type(variant.models["main"]) is not MiaoNet:
             raise TypeError("Training acceleration requires an ordinary MiaoNet main model")
-        variant.models["main"] = _InferenceMiaoNet(variant.models["main"])
+        variant.models["main"] = layout(variant.models["main"])
     elif type(variant) is MiaoNet:
-        variant = _InferenceMiaoNet(variant)
+        variant = layout(variant)
     else:
         raise TypeError("Training acceleration requires an ordinary MiaoNet")
     # Preserve frozen embeddings, parameter identity, optimizer state and names.
@@ -189,6 +193,7 @@ class TrainingRuntime:
         if cuda_graph and mode != "flash":
             raise ValueError("Training cudaGraph requires mode=flash")
         self.graph = None
+        self.validation_graph = None
         self.fused_layers = ()
         from .model.pme import DifferentiablePME
         self._pme_runtime = None
@@ -200,7 +205,7 @@ class TrainingRuntime:
             self.long_range = self._pme_runtime.long_range
             self.mode, self.properties, self.loss_calculator = mode, list(properties), loss_calculator
             return
-        self.model = training_layout(model)
+        self.model = training_layout(model, flash=mode == "flash")
         if mode == "flash":
             from .training_flash import install
             self.fused_layers = install(self.model)
@@ -235,12 +240,14 @@ class TrainingRuntime:
                 else:
                     self.kernel = torch.compile(self.kernel, dynamic=True, fullgraph=True, mode=compile_mode)
 
-    def __call__(self, batch):
+    def __call__(self, batch, *, validation=False, host=None):
+        if validation and self.mode != "flash":
+            raise ValueError("Accelerated validation requires Flash training")
         if self.mode == "flash" and (torch.is_autocast_enabled() or
                                      torch.get_float32_matmul_precision() != "highest"):
             raise ValueError("Flash training requires FP32 highest without autocast")
         if self.mode == "flash" and any(k in batch for k in (
-                "rij", "dij", "uij", "has_add_scaling", "_fused_csr", "_flash_valid")):
+                "rij", "dij", "uij", "has_add_scaling", "_fused_csr", "_flash_valid", "_flash_radial")):
             raise ValueError("Flash training requires fresh batches without cached geometry")
         if self._pme_runtime is not None:
             result = self._pme_runtime(batch)
@@ -251,12 +258,20 @@ class TrainingRuntime:
         data = dict(batch)
         for part in self.long_range:
             prepared = data
-            if "virial" in self.properties or "stress" in self.properties:
+            if host is None and ("virial" in self.properties or "stress" in self.properties):
                 prepared = dict(data, cell=data["cell"] @ data["scaling"])
-            part.prepare(prepared)
+            part.prepare(prepared, host=host)
             part.bind(data)
-        if self.graph is not None:
-            result = self.graph(data)
+        graph = self.graph
+        if self.mode == "flash" and self.model.training == validation:
+            self.model.train(not validation)
+        if graph is not None and validation:
+            if self.validation_graph is None:
+                from .training_graph import FlashGraph
+                self.validation_graph = FlashGraph(self, validation=True)
+            graph = self.validation_graph
+        if graph is not None:
+            result = graph(data)
             if result is not None:
                 loss, components, self.last_predictions = result
                 return loss, components
@@ -264,8 +279,10 @@ class TrainingRuntime:
             data["coordinate"] = data["coordinate"].detach().clone()
             if "scaling" in data:
                 data["scaling"] = data["scaling"].detach().clone()
-            self.model(data, self.properties, True)
+            self.model(data, self.properties, not validation)
             self.last_predictions = {prop+"_p":data[prop+"_p"].detach() for prop in self.properties}
+            if validation:
+                data.update(self.last_predictions)
             return self.loss_calculator.get_loss(data, verbose=True)
         loss, components, predictions = self.kernel(data)
         self.last_predictions = {key:value.detach() for key,value in predictions.items()}

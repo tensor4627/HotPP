@@ -157,7 +157,8 @@ def _sym_mv(m, v):
 
 @triton.jit
 def _hvp(X, V, T, F0, F1, F2, U, I, JP, JO, XS, VS, TS, K0, K1, K2, US,
-         A, B, D, DX, DV, DT, DF0, DF1, DF2, DU, N, E, C: tl.constexpr, KIND: tl.constexpr):
+         A, B, D, DX, DV, DT, DF0, DF1, DF2, DU, N, E, C: tl.constexpr, KIND: tl.constexpr,
+         PARTS: tl.constexpr = 1):
     # The scalar pairing <g,M> per edge/channel, p=v.u and q=T u, is
     # f0(a s + m.v + Z:T) + f1(s l.u + v.Wu + o.q)
     # + f2(s u.Ru + p n.u + q.Hu). W and H absorb paths 110 and 220.
@@ -182,9 +183,11 @@ def _hvp(X, V, T, F0, F1, F2, U, I, JP, JO, XS, VS, TS, K0, K1, K2, US,
     xt = _zero(zero,9)
     pos = tl.maximum(tl.load(JP + j), 0)
     stop = tl.minimum(tl.load(JP + j + 1), E)
+    if PARTS > 1:
+        pos += tl.program_id(1)
     while pos < stop:
         e,i = _edge(JO,I,pos,N,E)
-        pos += 1
+        pos += PARTS
         u = _load(U+e*3,1,3)
         r = _load(US+e*3,1,3)
         f1 = tl.load(F1 + e*C + c)
@@ -261,12 +264,44 @@ def _hvp(X, V, T, F0, F1, F2, U, I, JP, JO, XS, VS, TS, K0, K1, K2, US,
                   + f2*(ds*ru[k]+s*rr[k]+dp*n[k]+_column_dot(h,dq,k))
                   + dbp*v[k]+bp*dv[k]+_column_dot(t,dbq,k)+_column_dot(dt,bq,k))
             tl.store(DU+e*3+k, tl.sum(du,0))
+    if PARTS > 1:
+        j += tl.program_id(1) * N
     tl.store(DX+j*C+c,xs)
     if KIND != 1:
         for k in tl.static_range(3):
             tl.store(DV+(j*3+k)*C+c,xv[k])
         for k in tl.static_range(9):
             tl.store(DT+(j*9+k)*C+c,xt[k])
+
+
+def _parts(n, e, c):
+    # Low occupancy on small batches: divide a row over four independent
+    # warps. Only node gradients need a final reduction. Bound scratch by
+    # 4 * 384 * 64 * (1+3+9) floats; never split large or sparse batches.
+    if c in (32, 64) and ((n <= 128 and e >= 12*n) or (n <= 384 and e >= 48*n)):
+        return 4
+    return 1
+
+
+def _partial_nodes(nodes, parts):
+    return [t.new_empty((parts, *t.shape)) for t in nodes]
+
+
+def first_vjp(*args):
+    from .fused_message import _backward, _check_layout, _vjp
+    n, c = args[0].shape
+    i, _, _, _, jp, jo = args[7:13]
+    parts = _parts(n, i.numel(), c)
+    if parts == 1:
+        return _vjp(*args)
+    grads = tuple(t.contiguous() for t in args[13:])
+    _check_layout(*args[:13], *grads)
+    nodes = _partial_nodes(args[:3], parts)
+    edges = [torch.empty_like(t) for t in args[3:7]]
+    with torch.cuda.device(args[0].device):
+        _backward[(n, parts)](*args[:7], i, jp, jo, *grads, *nodes, *edges,
+                              n, i.numel(), c, PARTS=parts, num_warps=1, num_stages=1)
+    return (*(t.sum(0) for t in nodes), *edges)
 
 
 @torch.library.custom_op("hotpp::training_second_vjp", mutates_args=())
@@ -291,19 +326,24 @@ def _second(args: List[Tensor], kind: int) -> List[Tensor]:
             raise ValueError("Expected matching contiguous FP32 message tangents")
     n, c = x.shape
     e = i.numel()
-    outputs = [torch.empty_like(value) for value in args[:7] + args[13:16]]
     if not e:
-        return [value.zero_() for value in outputs]
+        return [torch.zeros_like(value) for value in args[:7] + args[13:16]]
+    parts = _parts(n, e, c) if kind == 0 else 1
+    nodes = (_partial_nodes(args[:3], parts) if parts > 1
+             else [torch.empty_like(value) for value in args[:3]])
+    outputs = nodes + [torch.empty_like(value) for value in args[3:7] + args[13:16]]
     with torch.cuda.device(x.device) if x.is_cuda else nullcontext():
         width = min(c, 32)
         _jvp[(n * (c // width),)](
             *args[:7], j, ip, io, *args[16:], *outputs[7:], n, e, c, width, kind,
             num_warps=1, num_stages=1,
         )
-        _hvp[(n,)](
-            *args[:7], i, jp, jo, *args[16:], *args[13:16], *outputs[:7], n, e, c, kind,
+        _hvp[(n, parts)](
+            *args[:7], i, jp, jo, *args[16:], *args[13:16], *nodes, *outputs[3:7], n, e, c, kind, parts,
             num_warps=max(1, c // 32), num_stages=1,
         )
+        if parts > 1:
+            outputs[:3] = [t.sum(0) for t in nodes]
     return outputs
 
 

@@ -35,7 +35,8 @@ def _derivatives(start, features, topology, flash):
 
 @pytest.mark.skipif(not _cuda, reason="Set HOTPP_TEST_CUDA=1 for Flash training checks")
 @pytest.mark.parametrize("start", [True, None, False], ids=["first", "body", "end"])
-@pytest.mark.parametrize("width,edges", [(16, 13), (64, 29), (128, 17), (32, 0)])
+@pytest.mark.parametrize("width,edges", [(16, 13), (64, 29), (128, 17), (32, 0),
+                                          (32, 163), (64, 193)])
 def test_training_message_mixed_derivatives(start, width, edges):
     features, topology = _inputs(width, e=edges)
     expected = _derivatives(start, features, topology, False)

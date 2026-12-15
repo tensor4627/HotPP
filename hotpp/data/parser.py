@@ -1,4 +1,5 @@
 from ast import Dict
+from itertools import islice
 import os, logging
 from typing import Union, List, Tuple, Dict
 from . import *
@@ -21,6 +22,51 @@ def register_dataparser(name: str):
         return cls
 
     return decorator
+
+
+class _BucketSampler(torch.utils.data.Sampler):
+    """Sort within shuffled windows, then shuffle the resulting full batches.
+
+    Keys are scheduling hints only. Actual geometry, PME meshes and Ewald
+    cutoffs are always computed from the current batch by the model.
+    """
+
+    def __init__(self, dataset, batch_size, window, method):
+        self.dataset = dataset
+        self.batch_size = batch_size
+        self.window = window
+        self.method = method
+        self.keys = {}
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def _key(self, index):
+        if index not in self.keys:
+            sample = self.dataset[index]
+            grid = ()
+            if self.method == "pme":
+                from ..model.pme import compute_mesh_size
+                from ..model.miao import PME_GRID_SPACE
+                grid = tuple(compute_mesh_size(sample["cell"][0], PME_GRID_SPACE).tolist())
+            elif self.method == "ewald":
+                from ..model.miao import EWALD_DL
+                lengths = torch.linalg.vector_norm(sample["cell"][0], dim=1)
+                grid = tuple(max(1, int(v / EWALD_DL)) for v in lengths.tolist())
+            self.keys[index] = len(sample["coordinate"]), grid, len(sample["idx_i"])
+        return self.keys[index]
+
+    def __iter__(self):
+        ids = iter(RandomSampler(self.dataset))
+        batch = self.batch_size
+        while window := list(islice(ids, self.window * batch)):
+            # Keep the random tail intact so drop_last never preferentially
+            # discards the biggest structures.
+            count = len(window) // batch
+            full = sorted(window[:count*batch], key=self._key)
+            for j in torch.randperm(count, device="cpu").tolist():
+                yield from full[j*batch:(j+1)*batch]
+            yield from window[count*batch:]
 
 
 class DatasetParser:
@@ -124,11 +170,21 @@ class DatasetParser:
         #     pin_memory=self.data_dict["pinMemory"],
         # )
         if self.data_dict["batchType"] == "structure":
+            window = self.data_dict.get("bucketBatches", 0)
+            sampler = None
+            if shuffle and window:
+                if type(window) is not int or window < 2:
+                    raise ValueError("Data.bucketBatches must be 0 or an integer >= 2")
+                if torch.distributed.is_initialized():
+                    raise ValueError("Data.bucketBatches requires single-process training")
+                method = (self.p_dict["Model"].get("longRange") or {}).get("method")
+                sampler = _BucketSampler(dataset, batch, window, method)
             dataloader = DataLoader(
                 dataset,
                 batch_size=batch,
                 collate_fn=atoms_collate_fn,
-                shuffle=shuffle,
+                shuffle=shuffle and sampler is None,
+                sampler=sampler,
                 drop_last=drop_last,
                 num_workers=self.data_dict["numWorkers"],
                 pin_memory=self.data_dict["pinMemory"],

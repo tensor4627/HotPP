@@ -103,7 +103,7 @@ def test_layout_ewald_cdq():
 @pytest.mark.parametrize("method", ["pme", "ewald"])
 @pytest.mark.parametrize("targets", Q_TARGETS, ids=["Q", "CQ", "DQ", "CDQ"])
 def test_flash_quadrupole(method, targets):
-    compare_steps(method, "flash", "cuda", torch.float32, targets=targets, graph=method == "pme")
+    compare_steps(method, "flash", "cuda", torch.float32, targets=targets, graph=True)
 
 
 @pytest.mark.skipif(os.environ.get("HOTPP_TEST_CUDA") != "1", reason="opt-in CUDA compilation")

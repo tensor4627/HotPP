@@ -58,6 +58,7 @@ DefaultPara = {
         "persistentWorkers": False,
         "prefetchFactor": 2,
         "batchType": "structure",
+        "bucketBatches": 0,
         "meta": None,
     },
     "Model": {
@@ -100,7 +101,8 @@ DefaultPara = {
         },
     },
     "Train": {
-        "acceleration": {"mode": "none", "compileMode": "default", "longRange": False, "cudaGraph": False},
+        "acceleration": {"mode": "none", "compileMode": "default", "longRange": False,
+                         "cudaGraph": False, "validation": False},
         "maxEpoch": 10000,
         "maxStep": 1000000,
         "allowMissing": False,

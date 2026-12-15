@@ -43,6 +43,51 @@ class LitAtomicModule(pl.LightningModule):
         # Rebuild borrowed buffers/compiled state after this fit's placement.
         if hasattr(self, "_training_runtime"):
             del self._training_runtime
+        self._batch_geometry = None
+
+    def transfer_batch_to_device(self, batch, device, dataloader_idx):
+        # Keep tiny CPU metadata only until the corresponding training or
+        # validation step. This avoids a blocking D2H copy in prepare().
+        self._batch_geometry = None
+        acc = self.p_dict["Train"].get("acceleration", {})
+        meta = None
+        if (acc.get("mode") == "flash" and acc.get("longRange")
+                and not torch.is_inference_mode_enabled() and isinstance(batch, dict)
+                and "cell" in batch and batch["cell"].device.type == "cpu"
+                and batch["n_atoms"].device.type == "cpu"):
+            strain = any(p in self.p_dict["Train"]["targetProp"] for p in ("virial", "stress"))
+            keys = ("n_atoms", "cell", "scaling") if strain else ("n_atoms", "cell")
+            # A nonidentity strain needs the exact GPU cell used by the model,
+            # including its rounding near reciprocal cutoff boundaries.
+            if not strain or torch.equal(batch["scaling"], torch.eye(
+                    3, dtype=batch["cell"].dtype, device="cpu").expand_as(batch["scaling"])):
+                meta = (batch["n_atoms"].clone(), batch["cell"].clone())
+        moved = super().transfer_batch_to_device(batch, device, dataloader_idx)
+        if meta is not None and moved["cell"].dtype == meta[1].dtype:
+            self._batch_geometry = meta, [(k, moved[k], moved[k]._version) for k in keys]
+        return moved
+
+    def _accelerated_loss(self, batch, *, validation=False):
+        if not hasattr(self, "_training_runtime"):
+            from ..training import TrainingRuntime
+            acc = self.p_dict["Train"]["acceleration"]
+            # Borrow parameters without registering another checkpoint subtree.
+            object.__setattr__(self, "_training_runtime", TrainingRuntime(
+                self.model, self.p_dict["Train"]["targetProp"], self.loss_calculator,
+                mode=acc["mode"], compile_mode=acc.get("compileMode", "default"),
+                long_range=acc.get("longRange", False), cuda_graph=acc.get("cudaGraph", False),
+            ))
+        pending = getattr(self, "_batch_geometry", None)
+        self._batch_geometry = None
+        host = None
+        if pending is not None:
+            meta, sources = pending
+            if all(batch[k] is t and t._version == version for k, t, version in sources):
+                host = meta
+        result = self._training_runtime(batch, validation=validation, host=host)
+        if validation:
+            batch.update(self._training_runtime.last_predictions)
+        return result
 
     def get_loss_calculator(self):
         train_dict = self.p_dict["Train"]
@@ -71,17 +116,7 @@ class LitAtomicModule(pl.LightningModule):
             self.model(batch, self.p_dict["Train"]["targetProp"])
             loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
         else:
-            if not hasattr(self, "_training_runtime"):
-                from ..training import TrainingRuntime
-                # The runtime shares this model's tensors, but is not another
-                # registered child: checkpoints retain the original key paths.
-                object.__setattr__(self, "_training_runtime", TrainingRuntime(
-                    self.model, self.p_dict["Train"]["targetProp"], self.loss_calculator,
-                    mode=mode, compile_mode=acceleration.get("compileMode", "default"),
-                    long_range=acceleration.get("longRange", False),
-                    cuda_graph=acceleration.get("cudaGraph", False),
-                ))
-            loss, loss_dict = self._training_runtime(batch)
+            loss, loss_dict = self._accelerated_loss(batch)
         # 训练：只记录当前 step 当前卡的值（实时显示，不跨卡同步）
         self.log("train_loss", loss, on_step=True, on_epoch=False)
         for prop in loss_dict:
@@ -120,8 +155,13 @@ class LitAtomicModule(pl.LightningModule):
         #             # charge_dict[i] = np.random.choice(charge_dict[i], size=20, replace=False)
         #             f.write(f'{i}: {siteenergy_dict[i]}\n')
         # else:
-        self.model(batch, self.p_dict["Train"]["targetProp"], create_graph=False)
-        loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
+        acc = self.p_dict["Train"].get("acceleration", {})
+        if (acc.get("mode") == "flash" and acc.get("validation", False)
+                and not torch.is_inference_mode_enabled()):
+            loss, loss_dict = self._accelerated_loss(batch, validation=True)
+        else:
+            self.model(batch, self.p_dict["Train"]["targetProp"], create_graph=False)
+            loss, loss_dict = self.loss_calculator.get_loss(batch, verbose=True)
         # 验证：全局聚合所有卡的结果（必须 sync_dist）
         self.log(
             "val_loss",

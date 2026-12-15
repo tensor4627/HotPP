@@ -47,13 +47,15 @@ class Ewald(nn.Module):
             inverse_cell = torch.linalg.inv(cell)
         return 2.0 * torch.pi * inverse_cell.T
 
+    def _wave_limits(self, cell):
+        axis_lengths = torch.linalg.norm(cell, dim=1)
+        return tuple(max(1, int(length.item() / self.dl)) for length in axis_lengths)
+
     def _integer_wave_grid(self, cell, device):
         """Integer reciprocal indices covering the spherical Ewald cutoff."""
-        axis_lengths = torch.linalg.norm(cell, dim=1)
-        index_limits = [max(1, int(length.item() / self.dl)) for length in axis_lengths]
         index_axes = [
             torch.arange(-limit, limit + 1, device=device)
-            for limit in index_limits
+            for limit in self._wave_limits(cell)
         ]
         return torch.stack(torch.meshgrid(*index_axes, indexing="ij"), dim=-1).reshape(-1, 3)
 

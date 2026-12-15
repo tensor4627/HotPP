@@ -54,7 +54,7 @@ def optimize_element_linears(variant):
         setattr(variant.get_submodule(owner), field, _TrainingElementLinear(layer))
 
 
-def element_radial_factors(conv, distances, batch):
+def element_radial_factors(conv, distances, batch, prefix=None):
     """Return the three radial orders as contiguous [edge, channel] tensors.
 
     The final MLP affine and bias-free mixing commute with the scalar cutoff.
@@ -87,9 +87,9 @@ def element_radial_factors(conv, distances, batch):
     else:
         return None
 
-    hidden = radial.radial_fn(distances)
+    hidden = radial.radial_fn(distances) if prefix is None else prefix[0]
     for index, layer in enumerate(radial.mlp):
-        if index < len(radial.mlp) - 1:
+        if (0 if prefix is None else 2) <= index < len(radial.mlp) - 1:
             hidden = layer(hidden)
     weight = matrix @ last.weight
     bias = None if last.bias is None else matrix @ last.bias
@@ -104,5 +104,5 @@ def element_radial_factors(conv, distances, batch):
     else:
         values = values.unflatten(-1, (3, width)).transpose(0, 1)
     if radial.cutoff_fn is not None:
-        values = values * radial.cutoff_fn(distances.unsqueeze(-1))
+        values = values * (radial.cutoff_fn(distances.unsqueeze(-1)) if prefix is None else prefix[1])
     return values.contiguous().unbind(0)

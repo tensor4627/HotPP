@@ -292,7 +292,8 @@ if is_available():
     def _backward(X0, X1, X2, F0, F1, F2, U, I, JP, ORDER, G0, G1, G2,
                   DX0, DX1, DX2, DF0, DF1, DF2, DU, N, E, C: tl.constexpr,
                   D=None, TABLE=None, DD=None, ORIGIN: tl.constexpr = 0, SCALE: tl.constexpr = 0,
-                  CUT: tl.constexpr = 0., POWER: tl.constexpr = 0, START: tl.constexpr = 0.):
+                  CUT: tl.constexpr = 0., POWER: tl.constexpr = 0, START: tl.constexpr = 0.,
+                  PARTS: tl.constexpr = 1):
         j = tl.program_id(0)
         c = tl.arange(0, C)
         # One source node owns all its feature gradients. Reverse CSR visits
@@ -324,9 +325,11 @@ if is_available():
         dt21 = tl.full((C,), 0., tl.float32)
         dt22 = tl.full((C,), 0., tl.float32)
         it, end = _row(JP, j, E)
+        if PARTS > 1:
+            it += tl.program_id(1)
         while it < end:
             e = _checked_load(ORDER, it, E)
-            it += 1
+            it += PARTS
             i = _checked_load(I, e, N)
             if ORIGIN > 0:
                 f0, f1, f2, slope0, slope1, slope2 = inline_factors(
@@ -458,6 +461,8 @@ if is_available():
                    + dq1*t12 + r12*u1*f2*s + w12*v1*f1 + h12*q1*f2
                    + dq2*t22 + r22*u2*f2*s + w22*v2*f1 + h22*q2*f2)
             tl.store(DU + e * 3 + 2, tl.sum(du2, 0))
+        if PARTS > 1:
+            j += tl.program_id(1) * N
         tl.store(DX0 + j * C + c, ds)
         tl.store(DX1 + (j * 3 + 0) * C + c, dv0)
         tl.store(DX1 + (j * 3 + 1) * C + c, dv1)

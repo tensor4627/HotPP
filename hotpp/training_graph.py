@@ -8,6 +8,7 @@ from torch.autograd.function import once_differentiable
 
 from .loss import Loss, MissingValueLoss, ForceScaledLoss
 from .training import TrainingPredictions
+from .model.ewald import Ewald
 from .model.pme import DifferentiablePME
 
 
@@ -27,7 +28,7 @@ class _StepLoss(torch.autograd.Function):
 
 
 class _CapturePredictions(TrainingPredictions):
-    def forward(self, data):
+    def forward(self, data, create_graph=True):
         r = torch.zeros_like(data["coordinate"]) if self.strain else data["coordinate"].detach()
         scaling = data.get("scaling")
         targets = []
@@ -41,7 +42,7 @@ class _CapturePredictions(TrainingPredictions):
         if "energy" in self.properties:
             predictions["energy_p"] = energy
         if targets:
-            derivatives = torch.autograd.grad(total, targets, create_graph=True)
+            derivatives = torch.autograd.grad(total, targets, create_graph=create_graph)
             if self.forces:
                 predictions["forces_p"] = -derivatives[0]
             if "virial" in self.properties:
@@ -101,10 +102,19 @@ class _Bucket:
     def capture(self, owner):
         # A previous loss can retain its default-stream AccumulateGrad nodes.
         # Give the capture stream independent leaves sharing live storage.
-        aliases = {name: p.detach().requires_grad_() for name, p in owner.params.items()}
+        if not owner.validation:
+            aliases = {name: p.detach().requires_grad_() for name, p in owner.params.items()}
 
         def step():
             data = dict(self.inputs)
+            if owner.validation:
+                # Validation reads current weights and differentiates only
+                # coordinates/strain. Do not produce or touch parameter grads.
+                result = owner.predictions(data, create_graph=False)
+                predictions = {k: v.detach() for k, v in result.items()}
+                data.update(predictions)
+                loss, pieces = owner.loss.get_loss(data, verbose=True)
+                return loss, None, pieces, predictions
             predictions = torch.func.functional_call(owner.predictions, aliases, (data,))
             data.update(predictions)
             loss, pieces = owner.loss.get_loss(data, verbose=True)
@@ -135,7 +145,9 @@ class _Bucket:
         self.graph.replay()
         # Never hand out references to graph-owned results. A second forward
         # can legally happen before the caller backpropagates the first one.
-        loss = _StepLoss.apply(self.loss.clone(), self.flat.clone(), *self.active)
+        loss = self.loss.clone()
+        if self.flat is not None:
+            loss = _StepLoss.apply(loss, self.flat.clone(), *self.active)
         return (loss, {k: v.clone() for k, v in self.pieces.items()},
                 {k: v.clone() for k, v in self.predictions.items()})
 
@@ -143,12 +155,16 @@ class _Bucket:
 class FlashGraph:
     """Bound capture count. Rare shapes continue on the ordinary Flash path."""
 
-    def __init__(self, runtime):
+    def __init__(self, runtime, *, validation=False):
+        self.validation = validation
         model = runtime.model
         main = model.models["main"] if hasattr(model, "models") else model
-        self.pme = runtime.long_range[0] if runtime.long_range else None
-        if self.pme is not None and type(self.pme.source) is not DifferentiablePME:
-            raise ValueError("cudaGraph supports short-range and PME models")
+        solver = runtime.long_range[0] if runtime.long_range else None
+        if solver is not None and type(solver.source) not in (DifferentiablePME, Ewald):
+            raise ValueError("cudaGraph supports short-range, Ewald and PME models")
+        # Ewald.bind puts waves, atom slots and the padded atom dimension in
+        # the batch. Only PME needs a separate set of live routing tensors.
+        self.pme = solver if solver is not None and type(solver.source) is DifferentiablePME else None
         if hasattr(model, "models") and set(model.models) - {"main", "ground_energy"}:
             raise ValueError("cudaGraph does not support additional potentials")
         self.predictions = _CapturePredictions(model, runtime.properties)
@@ -187,7 +203,7 @@ class FlashGraph:
         key = (layout, capacity)
         with torch.cuda.device(device):
             if key not in self.buckets:
-                if len(self.buckets) >= 16:
+                if len(self.buckets) >= (4 if self.validation else 16):
                     return None
                 if layout not in self.seen:
                     if len(self.seen) >= 256:

@@ -23,6 +23,10 @@ from .ewald import Ewald
 from .pme import DifferentiablePME
 from .quadrupole import traceless
 
+EWALD_DL = 1.0
+PME_GRID_SPACE = 0.28
+
+
 class UpdateNodeBlock(nn.Module):
     def __init__(
         self,
@@ -254,7 +258,7 @@ class MiaoNet(AtomicModule):
         self.lr_model = None
         if lr_method == "ewald":
             self.lr_model = Ewald(
-                dl=1.0,
+                dl=EWALD_DL,
                 sigma=1.0,
                 exponent=1,
                 compute_field=False,
@@ -264,7 +268,7 @@ class MiaoNet(AtomicModule):
             )
         elif lr_method == "pme":
             self.lr_model = DifferentiablePME(
-                grid_space=0.28, alpha=[1 / (2**0.5 * 1.1069526756106463)],
+                grid_space=PME_GRID_SPACE, alpha=[1 / (2**0.5 * 1.1069526756106463)],
                 interpolation_order=7, self_interaction=True,
                 norm_factor=1.0 / (2 * torch.pi),
             )
