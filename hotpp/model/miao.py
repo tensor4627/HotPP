@@ -21,6 +21,7 @@ from ..layer.equivalent import (
 from ..utils import EnvPara, find_distances, _scatter_add, res_add, TensorAggregateOP
 from .ewald import Ewald
 from .pme import DifferentiablePME
+from .quadrupole import traceless
 
 class UpdateNodeBlock(nn.Module):
     def __init__(
@@ -229,7 +230,7 @@ class MiaoNet(AtomicModule):
             )
         else:
             if ("site_energy" not in target_way or
-                    any(key not in ("site_energy", "charge", "dipole_pme") for key in target_way)
+                    any(key not in ("site_energy", "charge", "dipole_pme", "quadrupole") for key in target_way)
                     or max_out_way[-1] != 2):
                 raise ValueError("Tensor readout requires energy targets and final max_out_way=2")
             if tensor_readout == "dpa4c":
@@ -247,7 +248,7 @@ class MiaoNet(AtomicModule):
                 )
         if lr_method not in (None, "", "ewald", "pme"):
             raise ValueError("lr_method must be empty, ewald or pme")
-        multipoles = "charge" in target_way or "dipole_pme" in target_way
+        multipoles = any(key in target_way for key in ("charge", "dipole_pme", "quadrupole"))
         if multipoles != bool(lr_method) or (multipoles and "site_energy" not in target_way):
             raise ValueError("Long-range energy requires multipole targets and an Ewald/PME method")
         self.lr_model = None
@@ -286,6 +287,12 @@ class MiaoNet(AtomicModule):
 
         charge = output_tensors.get("charge")
         dipole = output_tensors.get("dipole_pme")
+        if "quadrupole_p" in batch_data:
+            batch_data.pop("quadrupole_p")
+        if "quadrupole" in output_tensors:
+            moment = traceless(output_tensors["quadrupole"])
+            output_tensors["quadrupole"] = moment
+            batch_data["quadrupole_p"] = moment
         if "charge_p" in batch_data:
             batch_data.pop("charge_p")
         if "dipole_pme_p" in batch_data:
