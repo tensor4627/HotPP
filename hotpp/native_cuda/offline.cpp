@@ -293,6 +293,7 @@ struct ModelState {
     int device = -1;
     Info info;
     std::vector<void*> allocations;
+    std::size_t device_bytes = 0;
     Potential p{};
     std::vector<Layer> layers;
 
@@ -307,6 +308,7 @@ struct ModelState {
         allocations.push_back(nullptr);
         void*& ptr = allocations.back();
         cuda_check(cudaMalloc(&ptr,size));
+        device_bytes += size;
         cuda_check(cudaMemcpy(ptr,data.data(),size,cudaMemcpyHostToDevice));
         return static_cast<const T*>(ptr);
     }
@@ -362,6 +364,7 @@ Model::Model(const std::string& path, const std::string& expected)
 }
 
 const Info& Model::info() const { return state_->info; }
+std::size_t Model::device_bytes() const { return state_->device_bytes; }
 const Potential& Model::potential() const { return state_->p; }
 
 Plan Model::prepare(const Frame& f, int n, int capacity, cudaStream_t stream) const {
@@ -387,6 +390,26 @@ Plan Model::prepare(const Frame& f, int n, int capacity, cudaStream_t stream,
     const char* error=prepare_plan(&state_->p,&f,n,capacity,stream,&plan->graph,&plan->bytes,
                                    wide,0,nullptr,0,nullptr,nullptr);
     if (error) throw std::runtime_error(error);
+    return Plan(std::move(plan));
+}
+
+Plan Model::prepare_atoms(const Frame& f, int n, int capacity, cudaStream_t stream,
+                          Geometry64 wide, AtomOutputs outputs) const {
+    AtomPlanInfo ignored;
+    return prepare_atoms(f,n,capacity,stream,wide,outputs,0,ignored);
+}
+
+Plan Model::prepare_atoms(const Frame& f, int n, int capacity, cudaStream_t stream,
+                          Geometry64 wide, AtomOutputs outputs, std::size_t limit,
+                          AtomPlanInfo& stats) const {
+    current_device(state_->device);
+    auto plan=std::make_shared<PlanState>();
+    plan->model=state_;
+    plan->stream=stream;
+    const auto error=prepare_atoms_sized(&state_->p,&f,n,capacity,stream,
+                                         &plan->graph,&plan->bytes,wide,outputs,
+                                         info().compensation_requested,limit,&stats);
+    if(error) throw std::runtime_error(error);
     return Plan(std::move(plan));
 }
 

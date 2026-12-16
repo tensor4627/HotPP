@@ -258,8 +258,17 @@ inline bool supported_head32(const Pair& end,const Pair& read) {
     return channels64::ready<32>(read) && !read.reverse.bias && !b.bias &&
            a.w && b.w && a.k==96 && a.n==32 && b.k==32 && b.n==96 && !a.hi && !b.hi;
 }
+struct EnergyOutput {
+    double *sites;
+    const int *rows;
+    __device__ void add(double* total,int i,double value) const {
+        if(sites) sites[rows ? rows[i] : i]+=value;
+        else atomicAdd(total,value);
+    }
+};
 template<class T>
-__global__ void head32(Potential p,Frame f,int n,Pair end,float* paths,float* state,bool back) {
+__global__ void head32(Potential p,Frame f,int n,Pair end,float* paths,float* state,bool back,
+                       EnergyOutput output) {
     constexpr int C=32;
     const int i=(blockIdx.x*blockDim.x+threadIdx.x)/C,c=threadIdx.x%C;
     if(i>=n)return;
@@ -281,14 +290,14 @@ __global__ void head32(Potential p,Frame f,int n,Pair end,float* paths,float* st
         hidden=__fmaf_rn(__shfl_sync(0xffffffff,h,k),p.readout.reverse.w[k*C+c],hidden);
     if(p.readout.forward.bias) hidden+=p.readout.forward.bias[c];
     const T x=hidden,w=p.last[c],gate=T(1)/(T(1)+exp(-x));
-    if(f.energy) {
+    if(f.energy || output.sites) {
         const T sum=warp_sum(w*(x*gate));
         if(c==0) {
             T site;
             if constexpr(std::is_same_v<T,float>)
                 site=__fadd_rn(__fmul_rn(sum+p.bias,p.stddev),p.mean);
             else site=(sum+p.bias)*p.stddev+p.mean;
-            atomicAdd(f.energy,double(site+p.ground[f.species[i]]));
+            output.add(f.energy,i,double(site+p.ground[f.species[i]]));
         }
     }
     if(!back)return;
@@ -312,7 +321,7 @@ __global__ void head32(Potential p,Frame f,int n,Pair end,float* paths,float* st
 // Finish the scalar MLP and seed its derivative in the same pass.
 // Compensated plans use double here to limit amplification by stddev.
 template<class T>
-__global__ void readout(Potential p, Frame f, int n, float* z, bool backward) {
+__global__ void readout(Potential p, Frame f, int n, float* z, bool backward,EnergyOutput output) {
     const int i=(blockIdx.x*blockDim.x+threadIdx.x)/32;
     if (i >= n) return;
     const int lane=threadIdx.x%32;
@@ -325,19 +334,20 @@ __global__ void readout(Potential p, Frame f, int n, float* z, bool backward) {
         if (backward) z[idx]=p.stddev*w*a*(1.f+x*(1.f-a));
     }
     sum=warp_sum(sum);
-    if (lane==0 && f.energy) {
+    if (lane==0 && (f.energy || output.sites)) {
         T site;
         if constexpr(std::is_same_v<T,float>)
             site=__fadd_rn(__fmul_rn(sum+p.bias,p.stddev),p.mean);
         else site=(sum+p.bias)*p.stddev+p.mean;
-        atomicAdd(f.energy,double(site+p.ground[f.species[i]]));
+        output.add(f.energy,i,double(site+p.ground[f.species[i]]));
     }
 }
 // The width-64 readout can magnify small projection errors before
 // cancellation between channels. Accumulate groups of four in FP32,
 // then sum in double through SiLU, the derivative seed and site energy.
 // Each warp owns one atom and reuses its input lanes for both halves.
-__global__ void readout64(Potential p,Frame f,int n,const float* state,float* z,bool backward) {
+__global__ void readout64(Potential p,Frame f,int n,const float* state,float* z,bool backward,
+                          EnergyOutput output) {
     const int i=(blockIdx.x*blockDim.x+threadIdx.x)/32;
     if(i>=n)return;
     const int j=threadIdx.x%32;
@@ -371,17 +381,17 @@ __global__ void readout64(Potential p,Frame f,int n,const float* state,float* z,
         if(backward) z[i*C+c]=double(p.stddev)*w*gate*(1.+x*(1.-gate));
     }
     energy=warp_sum(energy);
-    if(!j && f.energy)
-        atomicAdd(f.energy,(energy+p.bias)*double(p.stddev)+double(p.mean)+double(p.ground[f.species[i]]));
+    if(!j && (f.energy || output.sites))
+        output.add(f.energy,i,(energy+p.bias)*double(p.stddev)+double(p.mean)+double(p.ground[f.species[i]]));
 }
 __device__ __forceinline__ double sum_warp(double value) {
     #pragma unroll
     for(int d=16;d>0;d>>=1) value+=__shfl_down_sync(0xffffffffu,value,d);
     return value;
 }
-template<bool strain>
+template<bool strain,bool sites=false>
 __global__ void chain(Geometry g, Frame f, double* virial, Geometry64 wide,
-                      const int* original) {
+                      const int* original,hotpp::AtomOutputs out) {
     const int e=blockIdx.x*blockDim.x+threadIdx.x;
     double tensor[9]={};
     if (e<g.e && (original ? e<g.ip[g.n] : g.i[e]>=0)) {
@@ -394,6 +404,21 @@ __global__ void chain(Geometry g, Frame f, double* virial, Geometry64 wide,
         float dr[3] = {(a.x-dot*u.x)/u.w+a.w*u.x,
                        (a.y-dot*u.y)/u.w+a.w*u.y,
                        (a.z-dot*u.z)/u.w+a.w*u.z};
+        if constexpr (sites) {
+            // GPUMD assigns r_ji (x) dE/d(r_ij) to the receiving atom j.
+            // Periodic self images contribute virial but zero net force.
+            constexpr int slot[9]={0,3,4,6,1,5,7,8,2};
+            #pragma unroll
+            for(int q=0;q<3;q++) {
+                if(i!=j) {
+                    atomicAdd(out.forces+q*g.n+i,double(dr[q]));
+                    atomicAdd(out.forces+q*g.n+j,-double(dr[q]));
+                }
+                const double r=wide.positions[3*j+q]+wide.offsets[3*physical+q]-wide.positions[3*i+q];
+                #pragma unroll
+                for(int k=0;k<3;k++) atomicAdd(out.virial+slot[3*q+k]*g.n+j,-r*dr[k]);
+            }
+        }
         if constexpr (strain) {
             #pragma unroll
             for (int q=0;q<3;q++) {
@@ -404,7 +429,7 @@ __global__ void chain(Geometry g, Frame f, double* virial, Geometry64 wide,
                 for (int k=0;k<3;k++) tensor[q*3+k]=-r*dr[k];
             }
         }
-        if(f.forces && i!=j) {
+        if(!sites && f.forces && i!=j) {
             #pragma unroll
             for (int q=0;q<3;q++) {
                 // Like AtomicModule, differentiate with respect to the strained
@@ -575,6 +600,7 @@ struct Launch {
     static constexpr int chunk=2048;
     bool compact=false;
     bool tensor_cores=false;
+    bool recorded_tensor_body=false;
     bool tensor_adjoint=false;
     // Positive only for memory-constrained force plans. Keep this many
     // nonterminal layers, reconstruct older activations from this frame.
@@ -584,6 +610,7 @@ struct Launch {
     int input_banks=0;
     PackedMatrices matrices;
     Geometry64 wide{};
+    hotpp::AtomOutputs atoms{};
     Geometry g;
     int group_size=0;
     unsigned *keys=nullptr,*sorted_keys=nullptr;
@@ -928,6 +955,7 @@ struct Launch {
                                                 p.layers[l+1],next,end,prepared,s,fuse_start && l==1,
                                                 weights64 ? weights64+(l-1) : nullptr);
                     if(done) {
+                        recorded_tensor_body |= tensor_cores || weights64!=nullptr;
                         if(prepared) ready_layer=l+1;
                         return;
                     }
@@ -1016,6 +1044,7 @@ struct Launch {
         // Readout never needs the host-only layer descriptors.
         Potential head=p;
         head.layers=nullptr;
+        const EnergyOutput energy{atoms.energy,sorted_rows};
         const double *extra_virial=nullptr;
 #ifdef HOTPP_WITH_PME
         if(pme) {
@@ -1024,14 +1053,14 @@ struct Launch {
         } else
 #endif
         if(fused_head) {
-            if(tensor_cores) head32<double><<<blocks(n*32),B,0,s>>>(head,f,n,ep,paths,state[0],derivatives);
-            else head32<float><<<blocks(n*32),B,0,s>>>(head,f,n,ep,paths,state[0],derivatives);
+            if(tensor_cores) head32<double><<<blocks(n*32),B,0,s>>>(head,f,n,ep,paths,state[0],derivatives,energy);
+            else head32<float><<<blocks(n*32),B,0,s>>>(head,f,n,ep,paths,state[0],derivatives,energy);
         } else if(compact && c==64 && p.count>2 && channels64::ready<64>(p.readout)) {
-            readout64<<<blocks(n*32),B,0,s>>>(head,f,n,state[0],paths,derivatives);
+            readout64<<<blocks(n*32),B,0,s>>>(head,f,n,state[0],paths,derivatives,energy);
         } else {
             matrices.apply(h,s,p.readout.forward,n,state[0],paths,false);
-            if(tensor_cores) readout<double><<<blocks(n*32),B,0,s>>>(head,f,n,paths,derivatives);
-            else readout<float><<<blocks(n*32),B,0,s>>>(head,f,n,paths,derivatives);
+            if(tensor_cores) readout<double><<<blocks(n*32),B,0,s>>>(head,f,n,paths,derivatives,energy);
+            else readout<float><<<blocks(n*32),B,0,s>>>(head,f,n,paths,derivatives,energy);
         }
         if(derivatives) {
             if(terminal_body) {
@@ -1091,11 +1120,13 @@ struct Launch {
                 pass(l,true);
                 if(l) std::swap(tape[l].z,tape[l+1].x);
             }
-            if(f.scaling) {
-                chain<true><<<blocks(g.e),B,0,s>>>(g,f,virial,wide,original);
+            if(atoms.forces) {
+                chain<false,true><<<blocks(g.e),B,0,s>>>(g,f,nullptr,wide,original,atoms);
+            } else if(f.scaling) {
+                chain<true><<<blocks(g.e),B,0,s>>>(g,f,virial,wide,original,{});
                 finish<<<1,9*32,0,s>>>(f,virial,blocks(g.e),extra_virial);
             } else {
-                chain<false><<<blocks(g.e),B,0,s>>>(g,f,nullptr,wide,original);
+                chain<false><<<blocks(g.e),B,0,s>>>(g,f,nullptr,wide,original,{});
             }
         }
         check(cudaGetLastError());
@@ -1109,7 +1140,8 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
                                     cudaStream_t owner, void **result, size_t *bytes,
                                     const ExactRadial* networks, int prepacked, Geometry64 wide={},
                                     size_t limit=0, size_t* full_bytes=nullptr, int* kept=nullptr,
-                                    bool allow_tc=false,const PmeSpec *mesh=nullptr) {
+                                    bool allow_tc=false,const PmeSpec *mesh=nullptr,
+                                    hotpp::AtomOutputs atoms={},hotpp::AtomPlanInfo* stats=nullptr) {
     try {
         if(!p || !p->layers || !f || !result || !bytes)
             throw std::invalid_argument("Missing native model, frame or output descriptor");
@@ -1135,7 +1167,8 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
         Launch run;
         run.wide=wide;
         run.networks=networks;
-        run.derivatives=f->forces || f->scaling;
+        run.atoms=atoms;
+        run.derivatives=f->forces || f->scaling || atoms.forces;
         run.strain=f->scaling!=nullptr;
 #ifdef HOTPP_WITH_PME
         Potential expanded{};
@@ -1347,6 +1380,7 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
         } else
 #endif
         engine->executable=run.record(*p,*f);
+        if(stats) *stats={engine->replay_inputs,run.retained,run.recorded_tensor_body,packed_matrices};
         *result=engine.release();
         return nullptr;
     } catch(const std::exception& e) { error=e.what(); return error.c_str(); }
@@ -1402,6 +1436,24 @@ extern "C" const char *hotpp_prepare_pme(const Potential* p,const Frame* f,
                         prepacked,wide,limit,full_bytes,kept,compensated!=0,mesh);
 }
 #endif
+extern "C" const char *hotpp_prepare_atoms(const Potential* p,const Frame* f,
+                                    int n,int e,cudaStream_t owner,void** result,size_t* bytes,
+                                    Geometry64 wide,hotpp::AtomOutputs out,int compensated) {
+    return hotpp::prepare_atoms_sized(p,f,n,e,owner,result,bytes,wide,out,compensated,0,nullptr);
+}
+const char *hotpp::prepare_atoms_sized(const Potential* p,const Frame* f,
+                                    int n,int e,cudaStream_t owner,void** result,size_t* bytes,
+                                    Geometry64 wide,AtomOutputs out,int compensated,size_t limit,
+                                    AtomPlanInfo* stats) {
+    if(!f || !wide.positions || !wide.offsets || !out.energy || !out.forces || !out.virial)
+        return "Incomplete native per-atom frame";
+    Frame input{};
+    input.species=f->species;
+    input.src=f->src;
+    input.dst=f->dst;
+    return prepare_impl(p,&input,n,e,owner,result,bytes,nullptr,0,wide,limit,nullptr,nullptr,
+                        compensated!=0,nullptr,out,stats);
+}
 extern "C" const char *hotpp_prepare_sized(const Potential* p,const Frame* f,
                                     int n,int e,cudaStream_t owner,void** result,size_t* bytes,
                                     Geometry64 wide,int prepacked,const void* networks,

@@ -10,6 +10,7 @@ struct Layer {
     Pair channel[3], projection[3];
     const float *gate_weight[3], *gate_bias[3];
 };
+namespace hotpp {
 struct Potential {
     int width, count, elements;
     float mean, stddev;
@@ -19,6 +20,16 @@ struct Potential {
     const float *last;
     float bias;
 };
+// Optional additive device outputs in the original atom order. SoA components
+// are x,y,z and xx,yy,zz,xy,xz,yz,yx,zx,zy (GPUMD stress convention).
+struct AtomOutputs {
+    double *energy, *forces, *virial;
+};
+}
+// Clients defining their own ::Potential can omit the legacy shorthand.
+#ifndef HOTPP_NO_GLOBAL_POTENTIAL
+using Potential = hotpp::Potential;
+#endif
 struct Frame {
     const int64_t *species, *src, *dst;
     const float *positions, *offsets, *scaling, *volume;
@@ -32,6 +43,16 @@ struct Geometry64 {
     const double *positions, *offsets;
 };
 
+namespace hotpp {
+// Host metadata from the captured per-atom plan, independent of the v1 ABI.
+struct AtomPlanInfo {
+    int replay_inputs=0, retained_layers=0;
+    bool tensor_body=false, packed_matrices=false;
+};
+const char* prepare_atoms_sized(const Potential*,const Frame*,int,int,cudaStream_t,
+                                void**,size_t*,Geometry64,AtomOutputs,int,size_t,AtomPlanInfo*);
+}
+
 // Try to consume a body activation, projection and message adjoint at once.
 // On false no work has been enqueued and the caller uses the general path.
 bool dense_message_backward(const Geometry&, const Radial&, const Layer&,
@@ -44,17 +65,20 @@ int hotpp_abi_version();
 // Optional bounded-workspace preparation. A zero limit selects automatically.
 // 'kept' returns zero for a full tape, or the number of retained nonterminal
 // layers when earlier activations are reconstructed from this frame.
-const char *hotpp_prepare_sized(const Potential*, const Frame*, int n, int capacity,
+const char *hotpp_prepare_sized(const hotpp::Potential*, const Frame*, int n, int capacity,
                                 cudaStream_t, void **instance, size_t *bytes,
                                 Geometry64, int float4_tables, const void *exact_radial,
                                 size_t limit, size_t *full_bytes, int *kept);
 // Opt in to compensated Tensor Core projections for supported plans.
 // Unsupported shapes and devices follow the regular sized preparation.
-const char *hotpp_prepare_sized_tc(const Potential*, const Frame*, int n, int capacity,
+const char *hotpp_prepare_sized_tc(const hotpp::Potential*, const Frame*, int n, int capacity,
                                    cudaStream_t, void **instance, size_t *bytes,
                                    Geometry64, int float4_tables, const void *exact_radial,
                                    size_t limit, size_t *full_bytes, int *kept);
-const char *hotpp_prepare_geometry64(const Potential*, const Frame*, int n, int capacity,
+const char *hotpp_prepare_atoms(const hotpp::Potential*, const Frame*, int n, int capacity,
+                                cudaStream_t, void **instance, size_t *bytes, Geometry64,
+                                hotpp::AtomOutputs, int compensated);
+const char *hotpp_prepare_geometry64(const hotpp::Potential*, const Frame*, int n, int capacity,
                                     cudaStream_t, void **instance, size_t *bytes,
                                     Geometry64, int float4_tables, const void *exact_radial);
 // Optional. Query with ordinary metadata, then supply all radial tables
@@ -62,10 +86,10 @@ const char *hotpp_prepare_geometry64(const Potential*, const Frame*, int n, int 
 // The sized and PME entry points accept layout 2 for validated centered
 // cubics. Ordinary v1 layouts 0 (raw) and 1 (float4) are unchanged.
 int hotpp_centered_table_version();
-int hotpp_accepts_float4(const Potential*);
-const char *hotpp_prepare_float4(const Potential*, const Frame*, int n, int capacity,
+int hotpp_accepts_float4(const hotpp::Potential*);
+const char *hotpp_prepare_float4(const hotpp::Potential*, const Frame*, int n, int capacity,
                                 cudaStream_t, void **instance, size_t *bytes);
-const char *hotpp_prepare(const Potential*, const Frame*, int n, int capacity,
+const char *hotpp_prepare(const hotpp::Potential*, const Frame*, int n, int capacity,
                           cudaStream_t, void **instance, size_t *bytes);
 // Number of channel inputs recovered from saved gates without replaying edges.
 int hotpp_recomputed_inputs(void *instance);

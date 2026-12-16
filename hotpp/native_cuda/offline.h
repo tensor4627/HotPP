@@ -45,6 +45,7 @@ class Model {
 public:
     explicit Model(const std::string& path, const std::string& expected_sha256 = {});
     const Info& info() const;
+    std::size_t device_bytes() const;
     const Potential& potential() const;  // Borrowed; pointers refer to the upload device
 
     // Frame buffers must stay alive and retain their shapes through replay.
@@ -54,6 +55,13 @@ public:
     Plan prepare(const Frame& frame, int atoms, int capacity, cudaStream_t stream) const;
     Plan prepare(const Frame& frame, int atoms, int capacity, cudaStream_t stream,
                  Geometry64 wide) const;
+    // Use only species/src/dst from frame. Positions and image translations
+    // come from wide. Replay *adds* to all three caller-owned SoA arrays.
+    Plan prepare_atoms(const Frame& frame, int atoms, int capacity, cudaStream_t stream,
+                       Geometry64 wide, AtomOutputs outputs) const;
+    Plan prepare_atoms(const Frame& frame, int atoms, int capacity, cudaStream_t stream,
+                       Geometry64 wide, AtomOutputs outputs, std::size_t workspace_limit,
+                       AtomPlanInfo& stats) const;
 private:
     std::shared_ptr<ModelState> state_;
 };
