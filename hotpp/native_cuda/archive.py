@@ -130,7 +130,12 @@ class _Writer:
                    and r.origin == math.ceil(r.cutoff*r.scale) and r.origin*3*c <= 4_000_000,
                    "Invalid radial parameters")
             self.put("IIIff", r.origin, r.scale, r.power, r.cutoff, r.start)
-            if weights.vector_tables:
+            if getattr(weights, "centered_tables", False):
+                self.array(r.table, (r.origin+1, 9*c), torch.int32)
+                table = weights._full_tables[i].numpy()
+                _check(table.shape == (r.origin+1, 4, 3, c) and np.isfinite(table).all(),
+                       "Invalid archived radial coefficients")
+            elif weights.vector_tables:
                 table = self.array(r.table, (r.origin+1, 3, c, 4)).transpose(0, 3, 1, 2)
             else:
                 table = self.array(r.table, (r.origin+1, 4, 3, c))
@@ -151,6 +156,8 @@ class _Writer:
 
 def export_weights(weights, path) -> str:
     """Publish a new file, never overwrite a path, and return its file SHA-256."""
+    if getattr(weights, "extra", None) is not None:
+        raise ValueError("The v1 model archive does not store PME or element-conditioned heads")
     if getattr(weights, "exact", None) is not None:
         raise ValueError("The v1 model archive supports only inline radial tables")
     payload = _Writer(weights).encode(weights)

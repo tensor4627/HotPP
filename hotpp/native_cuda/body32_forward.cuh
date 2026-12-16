@@ -40,6 +40,7 @@ __device__ __forceinline__ void messages(const Geometry& g,const Radial& r,
                     const float scaled=d.w*r.scale;
                     left=min(int(scaled),r.origin-1);
                     t=scaled-left;
+                    left=knot(g,e,left,r.origin);
                     env=g.points[e].value;
                 }
             }
@@ -50,8 +51,7 @@ __device__ __forceinline__ void messages(const Geometry& g,const Radial& r,
             const int src=__shfl_sync(mask,j,k);
             if(src<0) continue;
             const int interval=__shfl_sync(mask,left,k);
-            const auto* table=reinterpret_cast<const float4*>(r.table)+interval*(3*C);
-            const auto coeff=read_coefficients<C>(table,c);
+            const auto coeff=read_coefficients<C>(r,interval*3*C,c);
             const auto h=read_x<Body,C,Sym>(x,src,c);
             const float u[3]={__shfl_sync(mask,d.x,k),__shfl_sync(mask,d.y,k),
                               __shfl_sync(mask,d.z,k)};

@@ -30,6 +30,7 @@ def batch(atoms, cutoff, *, with_volume=False):
     n = len(atoms)
     data = dict(coordinate=torch.tensor(atoms.positions, dtype=torch.float64),
                 offset=torch.tensor(image @ atoms.cell.array, dtype=torch.float64),
+                cell=torch.tensor(atoms.cell.array, dtype=torch.float64)[None],
                 atomic_number=torch.tensor(atoms.numbers, dtype=torch.long),
                 idx_i=torch.tensor(i, dtype=torch.long), idx_j=torch.tensor(j, dtype=torch.long),
                 batch=torch.zeros(n, dtype=torch.long), n_atoms=torch.tensor([n]),
@@ -97,6 +98,12 @@ def compare(model, inputs, routes, windows, seconds, with_profile=False, *,
     import torch
     from hotpp.inference import PreparedInference
     n = inputs["coordinate"].shape[0]
+    if not routes or len(set(routes)) != len(routes):
+        raise ValueError("Expected at least one distinct route")
+    main = model.models["main"] if hasattr(model, "models") else model
+    long_range = getattr(main, "lr_model", None) is not None
+    if long_range and "cell" not in inputs:
+        raise ValueError("Reciprocal-space benchmarks require a cell")
     torch.set_float32_matmul_precision("highest")
     props = ["energy", "forces"]
     volume = None
@@ -122,7 +129,8 @@ def compare(model, inputs, routes, windows, seconds, with_profile=False, *,
     current = torch.cuda.current_device()
     result = dict(n=n, edges=len(data["idx_i"]), degree=len(data["idx_i"])/n,
                   device=torch.cuda.get_device_name(), gpu_index=current, torch=torch.__version__,
-                  cuda=torch.version.cuda, baseline="flash", properties=props, routes={},
+                  cuda=torch.version.cuda, baseline="flash" if "flash" in routes else routes[0],
+                  properties=props, routes={}, static_cell=long_range,
                   input_sha256=hashlib.sha256(b"".join(x.numpy().tobytes() for x in inputs.values())).hexdigest(),
                   memory_scope="Bytes. Absolute allocator readings include earlier resident routes. "
                                "Device use includes other processes. Native workspace is external to Torch.",
@@ -137,6 +145,7 @@ def compare(model, inputs, routes, windows, seconds, with_profile=False, *,
         backend = "native_cuda" if route == "native_compensated" else route
         runtime = PreparedInference(m, backend=backend, properties=props,
                                     capacity_multiple=1, capacity_factor=1.,
+                                    static_input_keys=(("cell", "scaling") if long_range else ()),
                                     radial_table=False if route == "fast" else "inline",
                                     compensated=route in ("flash","native_compensated"),
                                     workspace_limit_bytes=(native_workspace_bytes
@@ -186,6 +195,9 @@ def compare(model, inputs, routes, windows, seconds, with_profile=False, *,
             rec["workspace_limit_bytes"] = native.workspace_limit_bytes
             rec["full_workspace_bytes"] = native.full_workspace_bytes
             rec["retained_layers"] = native.retained_layers
+            rec["recomputed_inputs"] = native.recomputed_inputs
+            rec["centered_tables"] = native.centered_tables
+            rec["mesh_shape"] = native.mesh_shape
         result["routes"][name] = rec
         print(name, "ready", round(trial,4), "ms", flush=True)
 
@@ -235,9 +247,9 @@ def main():
                         help="Cap each native CUDA workspace in MiB, excluding model and I/O")
     parser.add_argument("--profile",action="store_true")
     args = parser.parse_args()
-    if (len(args.routes)!=len(set(args.routes)) or "flash" not in args.routes or
+    if (len(args.routes)!=len(set(args.routes)) or
             args.windows<2 or args.windows%2 or min(args.repeat)<1 or not 0<args.seconds<math.inf):
-        parser.error("Use distinct routes including flash, positive repeat factors and an even window count")
+        parser.error("Use distinct routes, positive repeat factors and an even window count")
     if args.native_workspace_mib is not None and (
             args.native_workspace_mib < 1 or not {"native_cuda", "native_compensated"}.intersection(args.routes)):
         parser.error("--native-workspace-mib needs a positive size and a native route")

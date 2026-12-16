@@ -226,3 +226,32 @@ def test_directed_replay_and_property_subsets(width, slots):
         _check(limited(device), expected, data)
         assert limited.retained_layers == 1 and limited.workspace_bytes <= budget
         assert all(r.captures == 1 and r.capacity == slots*n for r in (full, energy, force, limited))
+
+
+@_GPU
+@pytest.mark.parametrize("width,depth,banks", [(32, 4, 2), (32, 5, 3), (64, 5, 2), (64, 7, 3)])
+def test_recover_inputs_from_saved_gates(width, depth, banks):
+    model = _model(width, depth)
+    oracle = copy.deepcopy(model).double()
+    # With a tiny system the budget may only drop the optional weight
+    # packing. Make each activation bank larger than all packed weights.
+    frames = _frames()
+    copies = 307 if width == 64 else 128  # Also cover grouped compensated adjoints.
+    n = copies*len(frames["left"]["coordinate"])
+    rng = torch.Generator().manual_seed(718)
+    opts = dict(properties=_PROPS, compensated=True, capacity_factor=1., capacity_multiple=24*n)
+    full = NativeInference(model.cuda(), **opts)
+    missing = depth-1-banks
+    for i, name in enumerate(("left", "isolated", "tilted", "shuffled", "return")):
+        small = frames[name]
+        frame, ref = _copies(small, _oracle(oracle, small), copies, rng)
+        data = _device(frame)
+        if not i:
+            full(data)
+            assert full.recomputed_inputs == 0
+            cap = full.workspace_bytes - (13*missing-2)*n*width*4
+            limited = NativeInference(model, workspace_limit_bytes=cap, **opts)
+        _check(limited(data), ref, frame)
+        assert limited.workspace_bytes <= cap
+        assert limited.recomputed_inputs == missing
+        assert limited.captures == 1

@@ -1,4 +1,4 @@
-"""Standalone CUDA graph for frozen short-range rank-2 MiaoNet potentials."""
+"""Standalone CUDA graph for frozen short-range and PME MiaoNet potentials."""
 import ctypes as ct
 import copy
 import math
@@ -28,12 +28,14 @@ class NativeInference:
 
     On SM80+ the compensated option permits three-product Tensor Core
     projections with FP32 accumulation in eligible inline-table plans.
+    For automatic PME grids it also permits screening negligible Fourier
+    modes by their corrected Gaussian envelope. See pme_info after replay.
     """
     backend = "native_cuda"
 
     def __init__(self, model, *, properties=("energy","forces"), capacity_factor=1.05,
                  capacity_multiple=256, compensated=False, radial_table="inline",
-                 workspace_limit_bytes=None):
+                 workspace_limit_bytes=None, static_cell=False):
         self.properties = tuple(properties)
         if not self.properties or set(self.properties) - {"energy","forces","virial","stress"}:
             raise ValueError("Expected energy, forces, virial or stress")
@@ -45,6 +47,7 @@ class NativeInference:
                 not 0 < workspace_limit_bytes <= ct.c_size_t(-1).value):
             raise ValueError("workspace_limit_bytes must be a positive integer or None")
         self.workspace_limit_bytes = workspace_limit_bytes
+        self.static_cell = static_cell
         self.capacity_factor, self.capacity_multiple = capacity_factor, capacity_multiple
         self.strain = bool({"virial","stress"}.intersection(self.properties))
         self.device = next(model.parameters()).device
@@ -59,9 +62,16 @@ class NativeInference:
             major, minor = torch.cuda.get_device_capability()
             self.compensated = bool(compensated and major >= 8)
             self.radial_table = radial_table
-            self._weights = Weights(model, self.compensated, radial_table)
-            self._lib = library(10*major+minor)
+            self._weights = Weights(model, self.compensated, radial_table, check_tables=True)
+            arch = 10*major+minor
+            if self._weights.extra and self._weights.extra.types:
+                self._lib = library(arch, True, True)
+            else:
+                self._lib = library(arch, True) if self._weights.pme else library(arch)
+            if self._weights.extra and not hasattr(self._lib, "hotpp_prepare_pme"):
+                raise RuntimeError("Rebuild the native CUDA library with HOTPP_WITH_PME for this model")
             self._weights.prepare_layout(self._lib)
+            self.centered_tables = self._weights.centered_tables
             if self._weights.exact is not None and not hasattr(self._lib, "hotpp_prepare_exact"):
                 raise RuntimeError("Rebuild the native library for interpolation-free inference")
             self._stream = torch.cuda.current_stream(self.device)
@@ -70,8 +80,9 @@ class NativeInference:
 
     def _clear_graph_state(self):
         self.n = self.capacity = self.workspace_bytes = self._active = 0
-        self.full_workspace_bytes = self.retained_layers = 0
+        self.full_workspace_bytes = self.retained_layers = self.recomputed_inputs = 0
         self.geometry_dtype = None
+        self.mesh_shape = None
         self._finalizer = self._handle = None
         self._inputs = self._outputs = None
 
@@ -92,13 +103,29 @@ class NativeInference:
     def outputs(self):
         return self._outputs
 
+    @property
+    def pme_info(self):
+        """Inspect the active PME layout without a GPU synchronization."""
+        if self.mesh_shape is None or not self._handle or not hasattr(self._lib, "hotpp_pme_info"):
+            return None
+        columns, planes, exponent = ct.c_int(), ct.c_int(), ct.c_float()
+        graphs = self._lib.hotpp_pme_info(
+            self._handle, ct.byref(columns), ct.byref(planes), ct.byref(exponent))
+        if not graphs:
+            return None
+        return dict(shape=self.mesh_shape, sparse_columns=columns.value,
+                    active_planes=planes.value, max_exponent=exponent.value,
+                    cached_meshes=graphs)
+
     def raw_cuda_graph_exec(self):
-        """Borrowed CUDA graph executable. Retain this runtime throughout use."""
+        """Borrow the current graph. Keep the runtime alive and reacquire
+        the handle after changing mesh, input precision or capacity.
+        """
         if not self._finalizer or not self._finalizer.alive:
             raise RuntimeError("Missing native CUDA graph")
         return self._lib.hotpp_executable(self._handle)
 
-    def _prepare(self, n, edges, geometry_dtype):
+    def _prepare(self, n, edges, geometry_dtype, mesh=None, minimum_capacity=0):
         # Release the old graph before allocating its replacement. A failed
         # growth leaves no borrowed buffers or stale capacity on this runtime.
         try:
@@ -107,7 +134,7 @@ class NativeInference:
         finally:
             self._clear_graph_state()
         multiple = self.capacity_multiple
-        cap = max(1,math.ceil(edges*self.capacity_factor/multiple))*multiple
+        cap = max(minimum_capacity, max(1,math.ceil(edges*self.capacity_factor/multiple))*multiple)
         if cap >= (2**31-1)//3 or n*self._weights.potential.width*51 >= 2**31-1:
             raise ValueError("Native input exceeds indexing limit")
 
@@ -119,6 +146,8 @@ class NativeInference:
                    offset=empty(cap,3,dtype=geometry_dtype))
         if self.strain:
             raw["scaling"] = empty(1,3,3)
+        if mesh:
+            raw["cell"] = empty(1,3,3,dtype=torch.float64)
         if "stress" in self.properties:
             raw["volume"] = empty(1)
         outputs = {}
@@ -140,13 +169,19 @@ class NativeInference:
         if geometry_dtype == torch.float64:
             wide = Geometry64(ptrs["coordinate"], ptrs["offset"])
             frame.coordinate = frame.offset = None
-        if hasattr(self._lib, "hotpp_prepare_sized"):
+        if self._weights.extra:
+            spec = self._weights.extra.descriptor(mesh, raw.get("cell"))
+            _check(self._lib.hotpp_prepare_pme(
+                *args, wide, self._weights.table_layout, self._weights.exact,
+                self.workspace_limit_bytes or 0, ct.byref(full_size), ct.byref(kept),
+                ct.byref(spec), int(self.compensated and self.radial_table == "inline")))
+        elif hasattr(self._lib, "hotpp_prepare_sized"):
             prepare = self._lib.hotpp_prepare_sized
             if (self.compensated and self.radial_table == "inline"
                     and self._weights.potential.width in (32, 64)):
                 prepare = getattr(self._lib, "hotpp_prepare_sized_tc", prepare)
             _check(prepare(
-                *args, wide, self._weights.vector_tables, self._weights.exact,
+                *args, wide, self._weights.table_layout, self._weights.exact,
                 self.workspace_limit_bytes or 0, ct.byref(full_size), ct.byref(kept)))
         elif self.workspace_limit_bytes is not None:
             raise RuntimeError("Rebuild the native library for bounded workspace support")
@@ -166,7 +201,10 @@ class NativeInference:
         self.workspace_bytes = size.value
         self.full_workspace_bytes = full_size.value or size.value
         self.retained_layers = kept.value
+        if hasattr(self._lib, "hotpp_recomputed_inputs"):
+            self.recomputed_inputs = self._lib.hotpp_recomputed_inputs(handle)
         self.geometry_dtype = geometry_dtype
+        self.mesh_shape = mesh
         self.captures += 1
 
     @torch.no_grad()
@@ -180,6 +218,8 @@ class NativeInference:
                   "idx_j":(e,), "offset":(e,3)}
         if self.strain:
             shapes["scaling"] = (1,3,3)
+        if self._weights.pme:
+            shapes["cell"] = (1,3,3)
         if "stress" in self.properties:
             shapes["volume"] = (1,)
         for key, shape in shapes.items():
@@ -194,8 +234,23 @@ class NativeInference:
             if wide and not hasattr(self._lib, "hotpp_prepare_geometry64"):
                 raise RuntimeError("Rebuild the native library to preserve double-precision input geometry")
             dtype = torch.float64 if wide else torch.float32
+            mesh = self.mesh_shape
+            if self._weights.pme and (mesh is None or not self.static_cell or self.n != n):
+                mesh = self._weights.pme.mesh(batch["cell"], batch["scaling"] if self.strain else None)
             if self.n != n or e > self.capacity or dtype != self.geometry_dtype:
-                self._prepare(n,e,dtype)
+                self._prepare(n,e,dtype,mesh)
+            elif mesh != self.mesh_shape:
+                # A mesh switch can share the arena, but never cached
+                # geometry. Replay copies the current cell on every call.
+                changed = ct.c_int(-1)
+                if hasattr(self._lib, "hotpp_pme_select"):
+                    _check(self._lib.hotpp_pme_select(
+                        self._handle, *mesh, self._stream.cuda_stream, ct.byref(changed)))
+                if changed.value < 0:
+                    self._prepare(n, e, dtype, mesh, self.capacity)
+                else:
+                    self.mesh_shape = mesh
+                    self.captures += changed.value
             for key, target in self._inputs.items():
                 if key in ("idx_i","idx_j","offset"):
                     target = target[:e]

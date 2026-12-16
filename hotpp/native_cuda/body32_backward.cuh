@@ -27,7 +27,7 @@ struct Tile {
                 if(unsigned(j)<unsigned(g.n) && u.w>0.f && u.w<r.cutoff) {
                     const float x=u.w*r.scale;
                     const int left=min(int(x),r.origin-1);
-                    id=make_int2(j,left);
+                    id=make_int2(j,knot(g,edge,left,r.origin));
                     dir[c]=make_float4(u.x,u.y,u.z,x-left);
                     point[c]=g.points[edge];
                     e=edge;
@@ -60,7 +60,7 @@ __global__ void vjp(Geometry g,Radial r,LayerData p) {
     dense::activation_grad(p,i,c,rows[warp]);
     __syncwarp(full);
     const auto a=dense::project_impl<Packed>(p,rows[warp],c);
-    const auto* coeff=reinterpret_cast<const float4*>(r.table);
+
     for(int base=begin;;) {
         const int count=min(C,end-base);
         float4 incoming={};
@@ -71,7 +71,7 @@ __global__ void vjp(Geometry g,Radial r,LayerData p) {
             if(id.x<0) continue;
             const float4 u=tile.dir[k];
             const auto x=read_x<Body,C>(p.x,id.x,c);
-            const auto f=cubic<C,true>(r,coeff+size_t(id.y)*3*C,c,u.w,tile.point[k]);
+            const auto f=cubic<C,true>(r,id.y*3*C,c,u.w,tile.point[k]);
             Features d;
             const float4 v=pullback<Body>(x,a,f,u,d);
             dense::scatter_features<C>(p.dx,id.x,c,d);

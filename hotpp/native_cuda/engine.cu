@@ -6,9 +6,17 @@
 #undef NDEBUG
 #endif
 #include "engine.h"
+#ifdef HOTPP_WITH_PME
+#include "pme.h"
+#include <functional>
+#else
+struct PmeSpec;
+#endif
 #include "projection.cuh"
 #include "channels64.cuh"
 #include "start_channels.cuh"
+#include "feature_replay.cuh"
+#include "mma_bf16.cuh"
 #include "packed_linear.cuh"
 #include "exact_radial.cuh"
 #include <cub/device/device_scan.cuh>
@@ -221,7 +229,8 @@ __global__ void build_columns(Geometry g) {
     }
 }
 
-__global__ void embed(int n, int c, int nz, const int64_t* z, const float* table, float* state) {
+__global__ void embed(int n, int c, int nz, const int64_t* z, const float* table, float* state,
+                      const int* types=nullptr,int* groups=nullptr) {
     const int t=blockIdx.x*blockDim.x+threadIdx.x;
     if(t >= n*c) return;
     const int64_t atom=z[t/c];
@@ -229,6 +238,11 @@ __global__ void embed(int n, int c, int nz, const int64_t* z, const float* table
     float v=table[atom*c+t%c];
     assert(isfinite(v));
     state[t]=v;
+    if(types && t%c==0) {
+        const int type=types[atom];
+        assert(type>=0);
+        groups[t/c]=type;
+    }
 }
 template<class T>
 __device__ T warp_sum(T v) {
@@ -420,21 +434,51 @@ __global__ void chain(Geometry g, Frame f, double* virial, Geometry64 wide,
         }
     }
 }
-__global__ void finish(Frame f,const double* v,int count) {
+__global__ void finish(Frame f,const double* v,int count,const double* extra) {
     const int k=threadIdx.x/32, lane=threadIdx.x%32;
     double sum=0;
     for(int p=lane;p<count;p+=32) sum+=v[k*count+p];
     sum=sum_warp(sum);
     if(lane==0) {
+        if(extra)sum+=extra[k];
         if(f.virial) f.virial[k]=float(sum);
         if(f.stress) f.stress[k]=-float(sum)/f.volume[0];
     }
 }
 
+#ifdef HOTPP_WITH_PME
+struct PmeGraph {
+    PmeSpec spec;
+    PmePlan plan;
+    cudaGraphExec_t handle=nullptr;
+    PmeGraph(PmeSpec s,int n,int c,bool grad,bool strain,bool compensated)
+        :spec(s),plan(s,n,c,grad,strain,compensated) {}
+    ~PmeGraph() { if(handle) cudaGraphExecDestroy(handle); }
+};
+#endif
 struct Engine {
     void *workspace=nullptr;
+    int replay_inputs=0;
+#ifdef HOTPP_WITH_PME
+    // All mesh variants use the same input buffers, frame and neural
+    // workspace. Only plans and graph executables are shape-specific.
+    std::vector<std::unique_ptr<PmeGraph>> meshes;
+    std::function<cudaGraphExec_t(PmePlan*)> capture;
+    size_t mesh_budget=0;
+    int n=0,c=0;
+    bool derivatives=false,strain=false,compensated=false;
+    // Two neighboring smooth sizes on each of three independent NPT axes.
+    // The arena is shared across all eight graph executables.
+    static constexpr size_t mesh_cache_limit=8;
+#endif
     cudaGraphExec_t executable=nullptr;
     ~Engine() {
+#ifdef HOTPP_WITH_PME
+        if(!meshes.empty()) {
+            executable=nullptr;  // owned by meshes.back()
+            meshes.clear();
+        }
+#endif
         if (executable) cudaGraphExecDestroy(executable);
         if (workspace) cudaFree(workspace);
     }
@@ -468,6 +512,29 @@ constexpr int components[]={1,3,9};
 struct Tape {float *x[3]{}, *z[3]{};};
 // Store a frozen [output, path, input] matrix with the paths adjacent.
 // The rank-zero projection uses three paths and pads the fourth with zero.
+// Reuse the space of the ordinary packed FP32 coefficients. Each group
+// of 32 lanes stores the high and residual A fragments for a 16x16 tile.
+__global__ void pack_adjoint64(uint4* dst,const float* src,int count) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__>=800
+    const int id=blockIdx.x*blockDim.x+threadIdx.x;
+    const int path=id/512,col=(id/128)%4,k=(id/32)%4,lane=id%32;
+    if(path>=count)return;
+    const int row=col*16+lane/4;
+    unsigned hi[4],lo[4];
+    #pragma unroll
+    for(int t=0;t<4;t++) {
+        const int skip=(t/2)*8,channel=(t%2)*8;
+        const float* w=src+((k*16+2*(lane%4)+skip)*count+path)*64+row+channel;
+        const float a=w[0],b=w[count*64];
+        const hotpp_bf16::Split value(make_float2(a,b));
+        hi[t]=value.hi;lo[t]=value.lo;
+    }
+    int p=(id/32)*64+lane;
+    dst[p]=make_uint4(hi[0],hi[1],hi[2],hi[3]);
+    dst[p+32]=make_uint4(lo[0],lo[1],lo[2],lo[3]);
+#endif
+}
+
 __global__ void pack_projection(float4* dst,const float* src,int count,int width) {
     const int t=blockIdx.x*blockDim.x+threadIdx.x;
     if(t>=width*width)return;
@@ -491,6 +558,16 @@ bool can_pack_body64(const Potential& p) {
 }
 
 struct Launch {
+    // A vector or tensor head needs the last message layer's higher ranks.
+    // Reuse the full body schedule with a scratch-only trailing bank.
+    bool terminal_body=false;
+    const int* types=nullptr;
+#ifdef HOTPP_WITH_PME
+    PmePlan* pme=nullptr;
+    void* pme_buffer=nullptr;
+    size_t mesh_bytes=0,mesh_capacity=0;
+    bool dipole_terminal=false;
+#endif
     Body64Weights* weights64=nullptr;
     std::vector<float4*> projection_weights;
     // 2048 centers limit the FP32 51-path tile to 25.5 MiB. Read all
@@ -498,9 +575,13 @@ struct Launch {
     static constexpr int chunk=2048;
     bool compact=false;
     bool tensor_cores=false;
+    bool tensor_adjoint=false;
     // Positive only for memory-constrained force plans. Keep this many
     // nonterminal layers, reconstruct older activations from this frame.
     int retained=0;
+    // A less expensive schedule keeps every gate and cycles only the
+    // projected inputs. At least two banks are needed for x and dx.
+    int input_banks=0;
     PackedMatrices matrices;
     Geometry64 wide{};
     Geometry g;
@@ -513,7 +594,7 @@ struct Launch {
     const Potential *packed=nullptr;
     // Standard ABI callers supply [interval,coefficient,rank,channel].
     // A vector-ready caller can share a single immutable copy across graphs.
-    bool prepacked=false;
+    bool prepacked=false,centered=false;
     std::vector<float4*> tables;
     bool derivatives=true, strain=false;
     float *radial_scratch=nullptr;
@@ -522,12 +603,15 @@ struct Launch {
     void *scan, *blas;
     double* virial;
     size_t scan_size=0;
-    static constexpr size_t blas_size=4*1024*1024;
+    size_t blas_size=0;
     size_t layout(char* ptr, int n, int e, int c, int depth) {
         Arena a{ptr};
+        const int gradient_slots=derivatives ? e : (e+1)/2;
         g={n,e,c,a.get<int>(e),a.get<int>(e),a.get<int>(n+1),a.get<int>(e),
-           a.get<int>(n+1),a.get<int>(e),a.get<float4>(e),a.get<float4>(e),
+           a.get<int>(n+1),a.get<int>(e),a.get<float4>(e),
+           terminal_body ? nullptr : a.get<float4>(gradient_slots),
            packed ? a.get<RadialPoint>(e) : nullptr};
+        if(types)g.groups=a.get<int>(n);
         if(packed && !prepacked) {
             tables.resize(depth);
             for(int l=0;l<depth;++l)
@@ -537,31 +621,73 @@ struct Launch {
         // Batched structures and species ordering often separate spatial
         // neighbors. Refresh the feature order every frame even if the
         // current degree does not warrant a grouped backward kernel.
-        if(group_size || (compact && n>=8192 && depth>2)) {
+        const bool sort=group_size || (compact && n>=8192 && depth>2);
+        if(sort) {
+            sorted_rows=a.get<int>(n);
+            sorted=a.get<int64_t>(n);
+        }
+#ifdef HOTPP_WITH_PME
+        // The mesh is only live between the last forward and first reverse
+        // layer. Keep its virial separate from all reused storage.
+        const size_t mesh_start=a.size;
+        if(mesh_bytes)pme_buffer=a.get<char>(PmePlan::retained_bytes);
+#endif
+        // Grad contains the histogram slots through reorder. With no scalar
+        // End, its first subsequent use is a full clear after PME.
+        if(terminal_body)g.grad=a.get<float4>(gradient_slots);
+        // Setup, channel products and the final strain reduction run
+        // sequentially on the same stream. Keep only the high-water mark.
+        const size_t scratch=a.size;
+        if(sort) {
             keys=a.get<unsigned>(n);
             sorted_keys=a.get<unsigned>(n);
             rows=a.get<int>(n);
-            sorted_rows=a.get<int>(n);
-            sorted=a.get<int64_t>(n);
             rank=a.get<int>(n);
             if(!ptr) check(cub::DeviceRadixSort::SortPairs(nullptr,sort_size,keys,sorted_keys,
                                                           rows,sorted_rows,n,0,30));
         }
         scan=a.get<char>(std::max(scan_size,sort_size));
-        blas=a.get<char>(blas_size);
-        virial=strain ? a.get<double>(size_t(9)*blocks(e)) : nullptr;
+        // Compact plans use custom channel kernels. Retain a smaller
+        // workspace for the remaining narrow FP32 GEMMs and fallback tiles.
+        blas_size=compact ? 128*1024 : 4*1024*1024;
+        const size_t transient=std::max(blas_size,strain ? sizeof(double)*9*blocks(e) : size_t(0));
+        const size_t setup_end=a.size;
+        a.size=scratch;
+        blas=a.get<char>(transient);
+        virial=strain ? static_cast<double*>(blas) : nullptr;
+        a.size=std::max(a.size,setup_end);
         const size_t nc=size_t(n)*c;
         // General paths materialize all 51 channels per intermediate
         // component group, or just the endpoint moments at depth two.
         if(!compact)paths=a.get<float>(nc*(depth>2 ? 51 : derivatives ? 16 : 13));
         if(networks) {
             size_t bytes=0;
-            for(int l=0;l<depth;l++)
+            for(int l=0;l<depth-int(terminal_body);l++)
                 bytes=std::max(bytes,exact_workspace(networks[l],e,c));
             radial_scratch=reinterpret_cast<float*>(a.get<char>(bytes));
         }
+        // A final Body never writes a following channel transform. Its
+        // trailing x bank holds at most a temporary projection, then dx.
+        // In a circular tape the overwritten earlier input is recomputed
+        // before it is used, with exactly the same slot assignment.
+        const bool share_tail=terminal_body && compact && derivatives;
+        const int tail=retained ? (depth-1)%(retained+1) :
+                       input_banks ? 1+(depth-2)%input_banks : depth-1;
+        float* trailing=share_tail ? a.get<float>(13*nc) : nullptr;
+#ifdef HOTPP_WITH_PME
+        // A purely scalar/vector readout never consumes the tensor
+        // residual. The PME pullback clears it after its last grid read.
+        if(dipole_terminal)state[2]=a.get<float>(9*nc);
+        if(mesh_bytes) {
+            a.size=std::max(a.size,mesh_start+mesh_bytes);
+            mesh_capacity=a.size-mesh_start;
+        }
+#endif
         for(int q=0;q<3;q++) {
-            state[q]=a.get<float>(nc*components[q]);
+#ifdef HOTPP_WITH_PME
+            if(!dipole_terminal || q!=2)
+#endif
+                state[q]=a.get<float>(nc*components[q]);
             temp[q]=derivatives || compact ? nullptr : a.get<float>(nc*components[q]);
         }
         // The scalar endpoint is active only after all forward higher
@@ -578,19 +704,24 @@ struct Launch {
         if(retained) {
             // The last input is also the first dx. Before an earlier VJP,
             // the next input is always dead, so K+1 banks suffice for K
-            // stored layers. The terminal activation has only scalar rank.
-            rolling_x=a.get<float>(size_t(retained+1)*13*nc);
-            rolling_z=a.get<float>(size_t(retained)*13*nc+nc);
+            // stored layers. The terminal scalar activation borrows the
+            // expired rank-two residual until the first message pullback.
+            rolling_x=a.get<float>(size_t(retained+1-int(share_tail))*13*nc);
+            rolling_z=a.get<float>(size_t(retained)*13*nc);
         }
         for(int h=0;h<depth;h++) {
             if(retained) {
-                const size_t xoff=size_t(h%(retained+1))*13*nc;
-                const size_t zoff=size_t(h+1==depth ? retained : h%retained)*13*nc;
+                const int slot=h%(retained+1);
+                const size_t xoff=size_t(slot-int(share_tail && slot>tail))*13*nc;
+                float* x=nullptr;
+                if(ptr)x=share_tail && slot==tail ? trailing : rolling_x+xoff;
+                const size_t zoff=size_t(h%retained)*13*nc;
                 for(int q=0;q<3;++q) {
                     const size_t off=(q==0 ? 0 : q==1 ? nc : 4*nc);
-                    tape[h].x[q]=rolling_x?rolling_x+xoff+off:nullptr;
-                    if(h+1<depth || !q)
+                    tape[h].x[q]=x ? x+off : nullptr;
+                    if(h+1<depth)
                         tape[h].z[q]=rolling_z?rolling_z+zoff+off:nullptr;
+                    else if(!q) tape[h].z[q]=state[2];
                 }
                 continue;
             }
@@ -605,10 +736,16 @@ struct Launch {
             // input is free during both initial moment projection and
             // its backward computation, so those slots can hold 13*N.
             for(int q=0;q<3;q++) {
-                if(h>0 || q==0)tape[h].x[q]=derivatives?a.get<float>(nc*components[q]):temp[q];
+                if(input_banks && h>input_banks)
+                    tape[h].x[q]=tape[1+(h-1)%input_banks].x[q];
+                else if(share_tail && h==tail)
+                    tape[h].x[q]=trailing ? trailing+(q==0?0:q==1?nc:4*nc) : nullptr;
+                else if(h>0 || q==0)
+                    tape[h].x[q]=derivatives?a.get<float>(nc*components[q]):temp[q];
             }
             for(int q=0;q<3;q++) {
-                if(h+1<depth || q==0)tape[h].z[q]=derivatives?a.get<float>(nc*components[q]):temp[q];
+                if(compact && h+1==depth && !q)tape[h].z[q]=state[2];
+                else if(h+1<depth || q==0)tape[h].z[q]=derivatives?a.get<float>(nc*components[q]):temp[q];
             }
         }
         // Avoid allocating more weights than the workspace saved by
@@ -622,6 +759,23 @@ struct Launch {
         }
         matrices.layout(a);
         return a.size;
+    }
+    cudaGraphExec_t record(const Potential& p,Frame frame) {
+        Build b;
+        check(cudaStreamCreateWithFlags(&b.stream,cudaStreamNonBlocking));
+        if(cublasCreate(&b.handle)!=CUBLAS_STATUS_SUCCESS ||
+           cublasSetStream(b.handle,b.stream)!=CUBLAS_STATUS_SUCCESS ||
+           cublasSetWorkspace(b.handle,blas,blas_size)!=CUBLAS_STATUS_SUCCESS)
+            throw std::runtime_error("Cannot initialize cuBLAS");
+        check(cudaStreamBeginCapture(b.stream,cudaStreamCaptureModeThreadLocal));
+        b.capturing=true;
+        execute(p,frame,b.stream,b.handle);
+        auto end_result=cudaStreamEndCapture(b.stream,&b.graph);
+        b.capturing=false;
+        check(end_result);
+        cudaGraphExec_t executable=nullptr;
+        check(cudaGraphInstantiate(&executable,b.graph,0));
+        return executable;
     }
     void execute(const Potential& p, Frame f, cudaStream_t s, cublasHandle_t h) {
         const int n=g.n,c=g.c;
@@ -665,7 +819,7 @@ struct Launch {
             reorder_dense<<<blocks(g.e),B,0,s>>>(g,raw);
             g.io=nullptr;
         } else reorder<<<blocks(g.e),B,0,s>>>(g);
-        embed<<<blocks(n*c),B,0,s>>>(n,c,p.elements,f.species,p.embedding,state[0]);
+        embed<<<blocks(n*c),B,0,s>>>(n,c,p.elements,f.species,p.embedding,state[0],types,g.groups);
 
         // Rank arrays are [atom, component, path, channel]. Only body blocks
         // use all 51 slots. Packed outputs die after the following projection.
@@ -684,15 +838,23 @@ struct Launch {
                 if(!channels64::ready<32>(b.channel[q]) || b.channel[q].reverse.bias) return false;
             return true;
         };
-        const bool carry=compact && derivatives && c==32 && !retained && p.count>=4 && g.points && g.e;
+        const bool carry=compact && derivatives && c==32 && !retained && !input_banks &&
+                         p.count>=4 && g.points && g.e;
         const Pair& ep=p.layers[p.count-1].projection[0];
-        const bool fused_head=compact && c==32 && p.count>2 && supported_head32(ep,p.readout);
+        const bool fused_head=compact && c==32 && p.count>2 && supported_head32(ep,p.readout)
+#ifdef HOTPP_WITH_PME
+                            && !pme
+#endif
+                            ;
         auto pass = [&](int l, bool back, bool save=true, bool tail=false) {
             // A reconstructed prefix only keeps the last K projections.
             // For its last layer we need z but never the next residual.
             save=save && derivatives;
             const Layer& b=p.layers[l];
             Radial radial=b.radial;
+            // The v1 descriptor has no layout tag. Set it explicitly on
+            // this local copy before any message kernel can read it.
+            radial.center=centered?.5f:0.f;
             if(packed && !prepacked) radial.table=reinterpret_cast<float*>(tables[l]);
             if(networks) {
                 exact_compute(g,radial,networks[l],radial_scratch,h,s);
@@ -716,7 +878,7 @@ struct Launch {
             // dx of layer l in the now-dead x[l+1]. Rolling tapes cannot
             // guarantee three distinct inputs and retain their own schedule.
             float** end_dx=compact?tape.back().x:separate;
-            if(compact && (retained || carry) && kind==1) end_dx=tape[l+1].x;
+            if(compact && (retained || input_banks || carry) && kind==1) end_dx=tape[l+1].x;
             const bool pending=back && carry && kind==1 && l+2<p.count && channel_ok(p.layers[l+1]);
             float** dx=kind==2 ? end_dx : a.z;
             float* y[3]={paths,nullptr,nullptr};
@@ -757,8 +919,8 @@ struct Launch {
                         matrices.apply(h,s,b.channel[q].forward,n*components[q],state[q],a.x[q],false);
                 if(compact && kind==1) {
                     bool prepared=false;
-                    float** next=tail ? nullptr : tape[l+1].x;
                     const bool end=l+2==p.count;
+                    float** next=tail || (terminal_body && end) ? nullptr : tape[l+1].x;
                     const bool done=c==32 ?
                         body32_forward(g,radial,b,a.x,save?a.z:nullptr,state,p.layers[l+1],
                                        next,end,prepared,s,fuse_start && l==1,tensor_cores) :
@@ -801,7 +963,8 @@ struct Launch {
                                            weights,group_size,fuse_start && l==1,
                                            pending ? &p.layers[l+1] : nullptr,
                                            pending ? tape[l+2].x : nullptr) :
-                body64_backward(g,radial,b,a.x,a.z,state,end_dx,s,weights,group_size,fuse_start && l==1));
+                body64_backward(g,radial,b,a.x,a.z,state,end_dx,s,weights,group_size,
+                                fuse_start && l==1,tensor_adjoint));
             if (back && kind==1 && compact && !fused)
                 throw std::runtime_error("Compact body requires a fused message VJP");
             if(fused) dx=end_dx;
@@ -823,7 +986,7 @@ struct Launch {
                              state[q],a.z[q]);
                     matrices.apply(h,s,b.projection[q].reverse,n*d,a.z[q],y[q],false);
                 }
-                if(kind==2 && c==32 && compact && !retained && p.count>2 &&
+                if(kind==2 && c==32 && compact && !retained && !input_banks && p.count>2 &&
                    g.points && channel_ok(b)) {
                     // paths aliases state[1]. Keep it alive until every edge has
                     // read the scalar gradients. Instead, write the new vector
@@ -849,10 +1012,17 @@ struct Launch {
                 for(int q=0;q<3;q++)
                     matrices.apply(h,s,b.channel[q].reverse,n*components[q],dx[q],state[q],kind!=2 || !q);
         };
-        for(int l=0;l<p.count;l++) pass(l,false);
+        for(int l=0;l<p.count-int(terminal_body);l++) pass(l,false);
         // Readout never needs the host-only layer descriptors.
         Potential head=p;
         head.layers=nullptr;
+        const double *extra_virial=nullptr;
+#ifdef HOTPP_WITH_PME
+        if(pme) {
+            pme->execute(head,f,wide,sorted_rows,state,pme_buffer,s);
+            extra_virial=pme->virial();
+        } else
+#endif
         if(fused_head) {
             if(tensor_cores) head32<double><<<blocks(n*32),B,0,s>>>(head,f,n,ep,paths,state[0],derivatives);
             else head32<float><<<blocks(n*32),B,0,s>>>(head,f,n,ep,paths,state[0],derivatives);
@@ -864,8 +1034,16 @@ struct Launch {
             else readout<float><<<blocks(n*32),B,0,s>>>(head,f,n,paths,derivatives);
         }
         if(derivatives) {
-            if(!fused_head) matrices.apply(h,s,p.readout.reverse,n,paths,state[0],false);
-            pass(p.count-1,true);
+            if(terminal_body) {
+                // No scalar End pullback to initialize the per-edge VJP.
+                check(cudaMemsetAsync(g.grad,0,sizeof(float4)*size_t(g.e),s));
+            } else {
+#ifdef HOTPP_WITH_PME
+                if(!pme)
+#endif
+                if(!fused_head) matrices.apply(h,s,p.readout.reverse,n,paths,state[0],false);
+                pass(p.count-1,true);
+            }
             if(group_size) {
                 const int groups=(n-1)/group_size+1;
                 if(group_size==16) build_columns<16><<<groups,B,0,s>>>(g);
@@ -873,6 +1051,23 @@ struct Launch {
             }
             int first=retained ? p.count-1-retained : 0;
             for(int l=p.count-2;l>=0;l--) {
+                if(input_banks && l>0 && l<p.count-input_banks) {
+                    feature_replay::Args args{};
+                    for(int j=0;j<l;j++) {
+                        const auto& b=p.layers[j];
+                        const auto& z=tape[j].z;
+                        args.prefix[j]={z[0],z[1],z[2],b.gate_weight[1],b.gate_bias[1],
+                                        b.gate_weight[2],b.gate_bias[2]};
+                    }
+                    for(int q=0;q<3;q++) {
+                        const auto& m=p.layers[l].channel[q];
+                        args.out[q]={tape[l].x[q],m.reverse.w,m.forward.bias};
+                    }
+                    if(c==32)
+                        feature_replay::reconstruct<32><<<(n-1)/4+1,128,0,s>>>(n,l,f.species,p.embedding,args);
+                    else
+                        feature_replay::reconstruct<64><<<n,64,0,s>>>(n,l,f.species,p.embedding,args);
+                }
                 if(l>=first) {
                     pass(l,true);
                     continue;
@@ -898,7 +1093,7 @@ struct Launch {
             }
             if(f.scaling) {
                 chain<true><<<blocks(g.e),B,0,s>>>(g,f,virial,wide,original);
-                finish<<<1,9*32,0,s>>>(f,virial,blocks(g.e));
+                finish<<<1,9*32,0,s>>>(f,virial,blocks(g.e),extra_virial);
             } else {
                 chain<false><<<blocks(g.e),B,0,s>>>(g,f,nullptr,wide,original);
             }
@@ -912,9 +1107,9 @@ thread_local std::string error;
 extern "C" int hotpp_abi_version() { return 1; }
 static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e,
                                     cudaStream_t owner, void **result, size_t *bytes,
-                                    const ExactRadial* networks, bool prepacked, Geometry64 wide={},
+                                    const ExactRadial* networks, int prepacked, Geometry64 wide={},
                                     size_t limit=0, size_t* full_bytes=nullptr, int* kept=nullptr,
-                                    bool allow_tc=false) {
+                                    bool allow_tc=false,const PmeSpec *mesh=nullptr) {
     try {
         if(!p || !p->layers || !f || !result || !bytes)
             throw std::invalid_argument("Missing native model, frame or output descriptor");
@@ -937,15 +1132,52 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
            (f->stress && !f->volume))
             throw std::invalid_argument("Incomplete native device frame");
         auto engine=std::make_unique<Engine>();
-        Build b;
         Launch run;
         run.wide=wide;
         run.networks=networks;
         run.derivatives=f->forces || f->scaling;
         run.strain=f->scaling!=nullptr;
+#ifdef HOTPP_WITH_PME
+        Potential expanded{};
+        std::vector<Layer> descriptors;
+        if(mesh) {
+            if(mesh->types) {
+#ifndef HOTPP_WITH_ELEMENTS
+                throw std::invalid_argument("Rebuild the native library with element tables");
+#else
+                if(!prepacked || networks)
+                    throw std::invalid_argument("Element tables require prepacked inline radial data");
+                run.types=mesh->types;
+#endif
+            }
+            engine->n=n;
+            engine->c=p->width;
+            engine->derivatives=run.derivatives;
+            engine->strain=run.strain;
+            engine->compensated=allow_tc;
+            engine->meshes.reserve(Engine::mesh_cache_limit);
+            engine->meshes.emplace_back(
+                std::make_unique<PmeGraph>(*mesh,n,p->width,run.derivatives,run.strain,allow_tc));
+            run.pme=&engine->meshes.back()->plan;
+            run.terminal_body=mesh->head[1].weight || mesh->head[2].weight;
+            run.dipole_terminal=mesh->head[1].weight && !mesh->head[2].weight;
+            if(run.terminal_body) {
+                // The unused End descriptor supplies a scratch bank for
+                // the final body. No extra layer is evaluated.
+                expanded=*p;
+                descriptors.assign(p->layers,p->layers+p->count);
+                descriptors.push_back(p->layers[p->count-1]);
+                expanded.layers=descriptors.data();
+                ++expanded.count;
+                p=&expanded;
+            }
+        }
+#endif
         if(!networks && shared_cutoff(*p)) run.packed=p;
         if(prepacked && !run.packed) throw std::invalid_argument("Invalid packed radial layout");
-        run.prepacked=prepacked;
+        if(prepacked<0 || prepacked>2)throw std::invalid_argument("Unknown radial table layout");
+        run.prepacked=prepacked!=0;
+        run.centered=prepacked==2;
         // A minimum of four centers leaves room for one fallback tile.
         run.compact=n>=4 && run.packed;
         const bool tc64=allow_tc && p->width==64 && p->count>2 && run.compact && can_pack_body64(*p);
@@ -987,11 +1219,20 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
         // on-device for every frame, even if the edge capacity is unchanged.
         if(run.compact && p->count>2 && run.derivatives)
             run.group_size=configure_body_groups(p->width,n,e);
+        // With compensated projections the matrix work amortizes the
+        // grouping cost even for relatively sparse neighborhoods.
+        if(tc64 && run.derivatives && !run.group_size && n>=2048 &&
+           e>=6*n && e<ColumnTile<8>::edge_limit)
+            run.group_size=8;
         run.matrices.collect(*p,run.derivatives);
         // Select once during capture. A rolling tape trades recomputation
         // for space without lowering precision or changing the neighbor list.
-        auto measure=[&](int layers) {
+#ifdef HOTPP_WITH_PME
+        if(run.pme)run.mesh_bytes=run.pme->bytes();
+#endif
+        auto measure=[&](int layers,int banks=0) {
             run.retained=layers;
+            run.input_banks=banks;
             return run.layout(nullptr,n,e,p->width,p->count);
         };
         const size_t full=measure(0);
@@ -1013,7 +1254,19 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
                     if(measure(mid)<=target) lo=mid;
                     else hi=mid-1;
                 }
-                *bytes=measure(lo);
+                // Prefer recovering only the projected inputs. Each replay
+                // uses the intact prefix of preactivations, never the edges.
+                int banks=0;
+                for(int k=p->count-2;k>=2 && p->count-1-k<=feature_replay::max_prefix;--k) {
+                    const auto& b=p->layers[p->count-1-k];
+                    bool supported=true;
+                    for(const auto& map:b.channel)
+                        supported &= p->width==32 ? channels64::ready<32>(map) :
+                                                    channels64::ready<64>(map);
+                    if(!supported) break;
+                    if(measure(0,k)<=target) { banks=k; break; }
+                }
+                *bytes=banks ? measure(0,banks) : measure(lo);
             } else measure(0);
         }
         if(*bytes>available)
@@ -1039,7 +1292,8 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
             if(*bytes<=available) allocation=cudaMalloc(&engine->workspace,*bytes);
         }
         check(allocation);
-        if(kept) *kept=run.retained;
+        engine->replay_inputs=run.input_banks ? p->count-1-run.input_banks : 0;
+        if(kept) *kept=run.input_banks ? run.input_banks-1 : run.retained;
         run.tensor_cores=allow_tc && p->width==32 && p->count>2 && run.compact &&
                          body32_tc_supported();
         auto* base=static_cast<char*>(engine->workspace);
@@ -1052,11 +1306,16 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
         }
         const bool packed_matrices=run.matrices.enqueue(owner);
         if(!run.projection_weights.empty()) {
+            run.tensor_adjoint=pack64 && run.group_size && n>=2048;
             for(int l=1;l+1<p->count;++l)
-                for(int q=0;q<3;++q)
-                    pack_projection<<<blocks(p->width*p->width),B,0,owner>>>(
-                        run.projection_weights[l]+q*p->width*p->width,
-                        p->layers[l].projection[q].forward.w,q?4:3,p->width);
+                for(int q=0;q<3;++q) {
+                    float4* dst=run.projection_weights[l]+q*p->width*p->width;
+                    const auto* w=p->layers[l].projection[q].forward.w;
+                    if(run.tensor_adjoint)
+                        pack_adjoint64<<<8,256,0,owner>>>(reinterpret_cast<uint4*>(dst),w,q?4:3);
+                    else
+                        pack_projection<<<blocks(p->width*p->width),B,0,owner>>>(dst,w,q?4:3,p->width);
+                }
         }
         if(run.packed && !prepacked) {
             for(int l=0;l<p->count;++l) {
@@ -1069,22 +1328,80 @@ static const char *prepare_impl(const Potential* p, const Frame* f, int n, int e
             check(cudaGetLastError());
             check(cudaStreamSynchronize(owner));
         }
-        check(cudaStreamCreateWithFlags(&b.stream,cudaStreamNonBlocking));
-        if(cublasCreate(&b.handle)!=CUBLAS_STATUS_SUCCESS ||
-           cublasSetStream(b.handle,b.stream)!=CUBLAS_STATUS_SUCCESS ||
-           cublasSetWorkspace(b.handle,run.blas,run.blas_size)!=CUBLAS_STATUS_SUCCESS)
-            throw std::runtime_error("Cannot initialize cuBLAS");
-        check(cudaStreamBeginCapture(b.stream,cudaStreamCaptureModeThreadLocal));
-        b.capturing=true;
-        run.execute(*p,*f,b.stream,b.handle);
-        auto end_result=cudaStreamEndCapture(b.stream,&b.graph);
-        b.capturing=false;
-        check(end_result);
-        check(cudaGraphInstantiate(&engine->executable,b.graph,0));
+#ifdef HOTPP_WITH_PME
+        if(run.pme) {
+            engine->mesh_budget=run.mesh_capacity;
+            // Record from a pristine copy: execute swaps expired tape slots
+            // and may replace the CSR permutation with direct indexing.
+            engine->capture=[run,frame=*f,model=*p,
+                             weights=std::vector<Layer>(p->layers,p->layers+p->count)](PmePlan* plan) {
+                auto launch=run;
+                auto potential=model;
+                potential.layers=weights.data();
+                if(launch.packed)launch.packed=&potential;
+                launch.pme=plan;
+                return launch.record(potential,frame);
+            };
+            engine->meshes.back()->handle=engine->capture(run.pme);
+            engine->executable=engine->meshes.back()->handle;
+        } else
+#endif
+        engine->executable=run.record(*p,*f);
         *result=engine.release();
         return nullptr;
     } catch(const std::exception& e) { error=e.what(); return error.c_str(); }
 }
+#ifdef HOTPP_WITH_PME
+extern "C" int hotpp_pme_info(const void* ptr,int* columns,int* planes,float* exponent) {
+    const auto *engine=static_cast<const Engine*>(ptr);
+    if(!engine || engine->meshes.empty() || !columns || !planes || !exponent)return 0;
+    engine->meshes.back()->plan.describe(*columns,*planes,*exponent);
+    return int(engine->meshes.size());
+}
+extern "C" const char* hotpp_pme_select(void *ptr,int x,int y,int z,cudaStream_t stream,int* status) {
+    try {
+        auto *engine=static_cast<Engine*>(ptr);
+        if(!engine || !status || engine->meshes.empty())
+            throw std::invalid_argument("No native PME graph");
+        auto& cache=engine->meshes;
+        auto match=std::find_if(cache.begin(),cache.end(),[=](const auto& slot) {
+            const auto& s=slot->spec;
+            return s.nx==x && s.ny==y && s.nz==z;
+        });
+        if(match!=cache.end()) {
+            std::rotate(match,match+1,cache.end());
+            *status=0;
+        } else {
+            auto s=cache.back()->spec;
+            s.nx=x;s.ny=y;s.nz=z;
+            auto next=std::make_unique<PmeGraph>(s,engine->n,engine->c,engine->derivatives,
+                                                 engine->strain,engine->compensated);
+            if(next->plan.bytes()>engine->mesh_budget) {
+                *status=-1;
+                return nullptr;
+            }
+            next->handle=engine->capture(&next->plan);
+            if(cache.size()==Engine::mesh_cache_limit) {
+                check(cudaStreamSynchronize(stream));
+                cache.erase(cache.begin());
+            }
+            cache.push_back(std::move(next));
+            *status=1;
+        }
+        engine->executable=cache.back()->handle;
+        return nullptr;
+    } catch(const std::exception& e) {error=e.what();return error.c_str();}
+}
+extern "C" const char *hotpp_prepare_pme(const Potential* p,const Frame* f,
+                                    int n,int e,cudaStream_t owner,void** result,size_t* bytes,
+                                    Geometry64 wide,int prepacked,const void* networks,
+                                    size_t limit,size_t* full_bytes,int* kept,
+                                    const PmeSpec* mesh,int compensated) {
+    if(!mesh || bool(wide.positions)!=bool(wide.offsets))return "Incomplete native PME inputs";
+    return prepare_impl(p,f,n,e,owner,result,bytes,static_cast<const ExactRadial*>(networks),
+                        prepacked,wide,limit,full_bytes,kept,compensated!=0,mesh);
+}
+#endif
 extern "C" const char *hotpp_prepare_sized(const Potential* p,const Frame* f,
                                     int n,int e,cudaStream_t owner,void** result,size_t* bytes,
                                     Geometry64 wide,int prepacked,const void* networks,
@@ -1092,7 +1409,7 @@ extern "C" const char *hotpp_prepare_sized(const Potential* p,const Frame* f,
     if(bool(wide.positions)!=bool(wide.offsets))
         return "Incomplete double geometry";
     return prepare_impl(p,f,n,e,owner,result,bytes,static_cast<const ExactRadial*>(networks),
-                        prepacked!=0,wide,limit,full_bytes,kept);
+                        prepacked,wide,limit,full_bytes,kept);
 }
 extern "C" const char *hotpp_prepare_sized_tc(const Potential* p,const Frame* f,
                                     int n,int e,cudaStream_t owner,void** result,size_t* bytes,
@@ -1101,13 +1418,14 @@ extern "C" const char *hotpp_prepare_sized_tc(const Potential* p,const Frame* f,
     if(bool(wide.positions)!=bool(wide.offsets))
         return "Incomplete double geometry";
     return prepare_impl(p,f,n,e,owner,result,bytes,static_cast<const ExactRadial*>(networks),
-                        prepacked!=0,wide,limit,full_bytes,kept,true);
+                        prepacked,wide,limit,full_bytes,kept,true);
 }
 extern "C" const char *hotpp_prepare_exact(const Potential* p, const Frame* f, int n, int e,
                                     cudaStream_t owner, void **result, size_t *bytes,
                                     const ExactRadial* networks) {
     return prepare_impl(p,f,n,e,owner,result,bytes,networks,false);
 }
+extern "C" int hotpp_centered_table_version() {return 1;}
 extern "C" int hotpp_accepts_float4(const Potential* p) {
     return p && p->layers && p->count>=2 && shared_cutoff(*p);
 }
@@ -1129,6 +1447,9 @@ extern "C" const char *hotpp_prepare(const Potential* p, const Frame* f, int n, 
 extern "C" const char *hotpp_replay(void *instance, cudaStream_t stream) {
     auto status=cudaGraphLaunch(static_cast<Engine*>(instance)->executable,stream);
     return status==cudaSuccess ? nullptr : cudaGetErrorString(status);
+}
+extern "C" int hotpp_recomputed_inputs(void* instance) {
+    return static_cast<Engine*>(instance)->replay_inputs;
 }
 extern "C" void hotpp_destroy(void *instance) { delete static_cast<Engine*>(instance); }
 extern "C" cudaGraphExec_t hotpp_executable(void *instance) {

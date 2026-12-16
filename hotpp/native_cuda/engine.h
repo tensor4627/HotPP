@@ -59,11 +59,16 @@ const char *hotpp_prepare_geometry64(const Potential*, const Frame*, int n, int 
                                     Geometry64, int float4_tables, const void *exact_radial);
 // Optional. Query with ordinary metadata, then supply all radial tables
 // as contiguous [interval,rank,channel,4] arrays to hotpp_prepare_float4.
+// The sized and PME entry points accept layout 2 for validated centered
+// cubics. Ordinary v1 layouts 0 (raw) and 1 (float4) are unchanged.
+int hotpp_centered_table_version();
 int hotpp_accepts_float4(const Potential*);
 const char *hotpp_prepare_float4(const Potential*, const Frame*, int n, int capacity,
                                 cudaStream_t, void **instance, size_t *bytes);
 const char *hotpp_prepare(const Potential*, const Frame*, int n, int capacity,
                           cudaStream_t, void **instance, size_t *bytes);
+// Number of channel inputs recovered from saved gates without replaying edges.
+int hotpp_recomputed_inputs(void *instance);
 const char *hotpp_replay(void *instance, cudaStream_t);
 cudaGraphExec_t hotpp_executable(void *instance);
 void hotpp_destroy(void *instance);
@@ -103,7 +108,7 @@ int configure_body_groups(int width, int n, int capacity);
 bool body64_backward(const Geometry&, const Radial&, const Layer&,
                      const float* const* x, const float* const* z,
                      const float* const* state, float* const* dx, cudaStream_t,
-                     const float4* packed, int group_size, bool symmetric=false);
+                     const float4* packed, int group_size, bool symmetric=false, bool mixed=false);
 
 bool body32_tc_supported();
 bool body32_forward(const Geometry&, const Radial&, const Layer&,

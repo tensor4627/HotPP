@@ -27,7 +27,7 @@ except ImportError:  # Portable reference path, including native Windows.
     triton = None
 
 
-def _fit(radial, weight, cutoff):
+def _fit(radial, weight, cutoff, on_fit=None):
     # No parameters or state in the caller's module are modified.
     source = copy.deepcopy(radial).to(device="cpu", dtype=torch.float64)
     matrix = weight.detach().to(device="cpu", dtype=torch.float64)
@@ -75,7 +75,10 @@ def _fit(radial, weight, cutoff):
             origin = torch.stack((z, dz/scale, torch.zeros_like(z), torch.zeros_like(z)), 1)
             table = torch.cat((coeff, origin.float()))
             if torch.isfinite(table).all():
-                return table.reshape(count + 1, 4, 3, -1).contiguous(), scale
+                table = table.reshape(count + 1, 4, 3, -1).contiguous()
+                if on_fit is not None:
+                    on_fit(table, scale, evaluate)
+                return table, scale
             break
     raise ValueError("Frozen radial table failed FP64 value/derivative check or size limit")
 
@@ -234,8 +237,21 @@ class _FrozenRadial(nn.Module):
         return _reference(*args)
 
 
-def build_radial(block):
+def build_radial(block, *, on_fit=None):
     """Build before flattening linears, once per frozen rank-2 inference block."""
+    weights = []
+    for mix in block.graph_conv.rbf_mixing_list:
+        if (type(mix.linear) is not ElementIndependentLinear
+                or type(mix.linear.linear) is not nn.Linear or mix.linear.linear.bias is not None):
+            raise ValueError("Expected element-independent bias-free radial mixing")
+        weights.append(mix.linear.linear.weight)
+    if len({w.shape for w in weights}) != 1 or not 1 <= weights[0].shape[0] <= 256:
+        raise ValueError("All three mixing layers must have the same width (1–256)")
+    return _build_table(block, weights, on_fit=on_fit)
+
+
+def _build_table(block, weights, *, on_fit=None):
+    """Fit the three mixing matrices jointly, including any stacked elements."""
     conv = block.graph_conv
     radial = conv.radial_fn
     if (type(radial) is not MLPPoly or type(radial.radial_fn) is not BesselPoly
@@ -244,14 +260,6 @@ def build_radial(block):
         raise ValueError("Expected Bessel MLP with smooth SiLU or tanh activations")
     if list(block.used_radial_ways) != [0, 1, 2] or len(conv.rbf_mixing_list) != 3:
         raise ValueError("Expected radial orders 0, 1 and 2")
-    weights = []
-    for mix in conv.rbf_mixing_list:
-        if (type(mix.linear) is not ElementIndependentLinear
-                or type(mix.linear.linear) is not nn.Linear or mix.linear.linear.bias is not None):
-            raise ValueError("Expected element-independent bias-free radial mixing")
-        weights.append(mix.linear.linear.weight)
-    if len({w.shape for w in weights}) != 1 or not 1 <= weights[0].shape[0] <= 256:
-        raise ValueError("All three mixing layers must have the same width (1–256)")
     if any(p.requires_grad or p.dtype != torch.float32 for p in [*radial.parameters(), *weights]):
         raise ValueError("Frozen FP32 radial weights are required")
     fn = radial.cutoff_fn
@@ -265,5 +273,5 @@ def build_radial(block):
     if not (math.isfinite(cutoff) and 0 <= start < cutoff):
         raise ValueError("Invalid cutoff interval")
     with torch.inference_mode(False), torch.no_grad():
-        table, scale = _fit(radial, torch.cat(weights), cutoff)
+        table, scale = _fit(radial, torch.cat(weights), cutoff, on_fit=on_fit)
         return _FrozenRadial(table.to(weights[0].device), scale, cutoff, int(power), start).eval()

@@ -27,7 +27,7 @@ __device__ __forceinline__ Edge load(const Geometry& g,const Radial& r,int pos,i
                 const float d=u.w*r.scale;
                 const int left=min(int(d),r.origin-1);
                 const RadialPoint p=g.points[e];
-                a={e,j,left*(3*Width),u.x,u.y,u.z,d-left,p.value,p.slope};
+                a={e,j,knot(g,e,left,r.origin)*(3*Width),u.x,u.y,u.z,d-left,p.value,p.slope};
             }
         }
     }
@@ -47,7 +47,7 @@ __device__ __forceinline__ Edge broadcast(Edge a,int k) {
 }
 template<bool Grad,int Width=C>
 __device__ __forceinline__ Factors factors(const Radial& r,Edge a,int c) {
-    return cubic<Width,Grad>(r,reinterpret_cast<const float4*>(r.table)+a.off,c,a.t,
+    return cubic<Width,Grad>(r,a.off,c,a.t,
                          RadialPoint{a.env,a.slope});
 }
 

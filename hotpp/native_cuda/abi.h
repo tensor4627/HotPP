@@ -26,7 +26,9 @@ struct Radial {
     const float *table;
     int origin, scale, power;
     float cutoff, start;
+    float center=0.f; // internal CUDA dispatch only, occupies v1 tail padding
 };
+static_assert(sizeof(Radial)==32, "Preserve the v1 radial descriptor layout");
 struct Linear {
     int k, n;
     const float *w, *bias;

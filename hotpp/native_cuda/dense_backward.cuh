@@ -328,7 +328,7 @@ struct Neighbors {
                 if(unsigned(j)<unsigned(g.n) && d.w>=0.f && d.w<r.cutoff) {
                     const float x=d.w*r.scale;
                     const int left=min(int(x),r.origin-1);
-                    a.id=make_int4(e,j,left*3*C,0);
+                    a.id=make_int4(e,j,knot(g,e,left,r.origin)*3*C,0);
                     a.u=make_float4(d.x,d.y,d.z,x-left);
                     a.gate=g.points[e];
                 }
@@ -356,7 +356,7 @@ __global__ void pipelined_vjp(Geometry g,Radial r,LayerData data) {
     activation_grad(data,i,c,dz);
     __syncthreads();
     const auto a=pack(project(data,dz,c));
-    const auto* coeff=reinterpret_cast<const float4*>(r.table);
+
     for(int base=begin;base<end;base+=C) {
         if(base>begin) {
             __syncthreads();
@@ -365,12 +365,12 @@ __global__ void pipelined_vjp(Geometry g,Radial r,LayerData data) {
         }
         const int count=min(C,end-base);
         auto m=neighbors.get(0);
-        auto queued=read_coefficients<C>(coeff+m.id.z,c);
+        auto queued=read_coefficients<C>(r,m.id.z,c);
         #pragma unroll 1
         for(int k=0;k<count;++k) {
             const auto next=neighbors.get(min(k+1,count-1));
             const auto current=queued;
-            if(k+1<count) queued=read_coefficients<C>(coeff+next.id.z,c);
+            if(k+1<count) queued=read_coefficients<C>(r,next.id.z,c);
             if(m.id.x>=0) {
                 const Factors f=evaluate_cubic<true>(r,current,m.u.w,m.gate);
                 const float sum=edge<false>(read_x<Body,C>(data.x,m.id.y,c),data.dx,m.id.y,c,m.u,a,f);
@@ -427,7 +427,7 @@ __global__ void body_vjp(Geometry g,Radial r,LayerData data){
         for(int k=0;k<count;++k){
             auto v=broadcast(strip,k);
             if(unsigned(v.j)<unsigned(g.n)){
-                const Factors f=lookup<64,true,Shared>(r,v.u.w,c,v.e,g.points);
+                const Factors f=lookup<64,true,Shared>(r,v.u.w,c,v.e,g);
                 float sum=edge<false>(read_x<Body,C>(data.x,v.j,c),data.dx,v.j,c,v.u,a,f);
                 if constexpr(Tiled) tile.put(k,c,v.e,sum);
                 else if(lane<4) atomicAdd(reinterpret_cast<float*>(g.grad+v.e)+lane,sum);
@@ -467,6 +467,8 @@ int configure_body_groups(int width,int n,int capacity) {
     };
     if(width==64) {
         error=configure(grouped_vjp<64,16>);
+        if(error==cudaSuccess) error=configure(grouped_vjp<64,16,true>);
+        if(error==cudaSuccess) error=configure(grouped_vjp<64,16,true,true>);
         if(error==cudaSuccess) error=configure(grouped_vjp<64,16,false,true>);
     }
     else {
@@ -486,7 +488,7 @@ int configure_body_groups(int width,int n,int capacity) {
 bool body64_backward(const Geometry& g, const Radial& r, const Layer& layer,
                   const float* const* x, const float* const* z,
                   const float* const* state, float* const* dx, cudaStream_t stream,
-                  const float4* packed,int group_size,bool symmetric) {
+                  const float4* packed,int group_size,bool symmetric,bool mixed) {
     using namespace dense;
     if(g.c!=64 || (g.e<16*g.n && !g.points))return false;
     if(g.n<1 || g.e<0 || !r.table || r.origin<1 || r.scale<0 ||
@@ -511,7 +513,11 @@ bool body64_backward(const Geometry& g, const Radial& r, const Layer& layer,
     for(int a=0,count=1;a<3;++a,count*=3)
         if(cudaMemsetAsync(dx[a],0,sizeof(float)*size_t(g.n)*C*count,stream)!=cudaSuccess)
             throw std::runtime_error("Cannot initialize dense feature adjoints");
-    if(group_size==16 && symmetric) launch_group<C,16,false,true>(g,r,p,stream);
+    if(mixed && group_size==16 && symmetric) launch_group<C,16,true,true>(g,r,p,stream);
+    else if(mixed && group_size==8 && symmetric) launch_group<C,8,true,true>(g,r,p,stream);
+    else if(mixed && group_size==16)launch_group<C,16,true>(g,r,p,stream);
+    else if(mixed && group_size==8)launch_group<C,8,true>(g,r,p,stream);
+    else if(group_size==16 && symmetric) launch_group<C,16,false,true>(g,r,p,stream);
     else if(group_size==8 && symmetric) launch_group<C,8,false,true>(g,r,p,stream);
     else if(group_size==16)launch_group<C,16>(g,r,p,stream);
     else if(group_size==8)launch_group<C,8>(g,r,p,stream);

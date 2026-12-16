@@ -3,11 +3,21 @@
 // Forward and reverse read the current CSR and distance directly. Neither
 // an edge-by-channel workspace nor a saved angular product is needed.
 #include "engine.h"
+#include "mma_bf16.cuh"
 #include "moment_channels.cuh"
 #include <stdexcept>
 
 namespace {
 enum Kind { Start, Body, End };
+
+// An element-conditioned table has one contiguous slab per center type.
+// Resolve the center even when traversing by source or a grouped column.
+__device__ __forceinline__ int knot(const Geometry& g,int edge,int left,int origin) {
+#ifdef HOTPP_WITH_ELEMENTS
+    if(g.groups) return left+g.groups[g.i[edge]]*(origin+1);
+#endif
+    return left;
+}
 
 template<class T> struct Ranks { T *s, *v, *t; };
 using Input = Ranks<const float>;
@@ -23,10 +33,26 @@ __device__ __forceinline__ int bound(int index, int count) {
 struct Coefficients { float4 data[3]; };
 
 template<int C>
-__device__ __forceinline__ Coefficients read_coefficients(const float4* row,int c) {
+__device__ __forceinline__ Coefficients read_coefficients(const Radial& r,int offset,int c) {
     Coefficients coeff;
-    #pragma unroll
-    for(int k=0;k<3;k++) coeff.data[k]=__ldg(row+k*C+c);
+    const auto* data=reinterpret_cast<const float4*>(r.table);
+    if(!r.center) {
+        #pragma unroll
+        for(int k=0;k<3;k++)coeff.data[k]=__ldg(data+offset+k*C+c);
+        return coeff;
+    }
+    // Nine words per channel: value and slope for each rank, plus
+    // a signed pair of 20- and 12-bit residual coefficients. The low
+    // three bits of each value give the exponent for its own pair.
+    const auto* row=data+(offset/4)*3;
+    const float4 a=__ldg(row+c),b=__ldg(row+C+c);
+    const auto decode=[](float x,float y,unsigned q) {
+        const float scale=__uint_as_float((91u+(__float_as_uint(x)&7u))<<23);
+        return make_float4(x,y,float(int(q)>>12)*scale,float(int(q<<20)>>20)*scale);
+    };
+    coeff.data[0]=decode(a.x,a.y,__float_as_uint(b.z));
+    coeff.data[1]=decode(a.z,a.w,__float_as_uint(b.w));
+    coeff.data[2]=decode(b.x,b.y,__ldg(reinterpret_cast<const unsigned*>(row+2*C)+c));
     return coeff;
 }
 
@@ -34,6 +60,7 @@ template<bool Derivative>
 __device__ __forceinline__ Factors evaluate_cubic(const Radial& r,const Coefficients& coeff,
                                                   float t,RadialPoint point) {
     Factors a = {};
+    t-=r.center;
     #pragma unroll
     for(int k=0;k<3;k++) {
         const float4 v=coeff.data[k];
@@ -48,21 +75,20 @@ __device__ __forceinline__ Factors evaluate_cubic(const Radial& r,const Coeffici
 }
 
 template<int C, bool Derivative>
-__device__ __forceinline__ Factors cubic(const Radial& r,const float4* row,int c,
+__device__ __forceinline__ Factors cubic(const Radial& r,int offset,int c,
                                          float t,RadialPoint point) {
-    return evaluate_cubic<Derivative>(r,read_coefficients<C>(row,c),t,point);
+    return evaluate_cubic<Derivative>(r,read_coefficients<C>(r,offset,c),t,point);
 }
 
 template<int C, bool Derivative, bool Shared>
 __device__ __forceinline__ Factors lookup(const Radial& r, float d, int c, int edge,
-                                         const RadialPoint* points) {
+                                         const Geometry& g) {
     if constexpr (Shared) {
-        const RadialPoint point=points[edge];
+        const RadialPoint point=g.points[edge];
         const float scaled=d*r.scale;
         const int left=min(int(scaled), r.origin-1);
         const float t=scaled-left;
-        const auto* row=reinterpret_cast<const float4*>(r.table)+size_t(left)*3*C;
-        return cubic<C,Derivative>(r,row,c,t,point);
+        return cubic<C,Derivative>(r,knot(g,edge,left,r.origin)*3*C,c,t,point);
     }
     if (r.scale == 0) {
         Factors a;
@@ -174,7 +200,7 @@ __global__ void forward(Geometry g, Radial r, Input x, Output y) {
         const float4 geom = g.du[e];
         if (unsigned(j) >= unsigned(g.n) || !(geom.w >= 0.f && geom.w < r.cutoff)) continue;
         const float u[3] = {geom.x, geom.y, geom.z};
-        const Factors f = lookup<C, false, Shared>(r, geom.w, c, e, g.points);
+        const Factors f = lookup<C, false, Shared>(r, geom.w, c, e, g);
         const Features h = read_x<K, C>(x, j, c);
         scalar[0] += h.s*f.f[0];
         float p, q[3];
@@ -375,7 +401,7 @@ __global__ void backward(Geometry g, Radial r, Input x, Input dy, Output dx) {
         }
         if constexpr (Center) xj = read_x<K, C>(x, other, c);
         else gi = read_adj<K, C>(dy, other, c);
-        const Factors f = lookup<C, true, Shared>(r, geom.w, c, e, g.points);
+        const Factors f = lookup<C, true, Shared>(r, geom.w, c, e, g);
         Features local;
         const float4 edge = pullback<K>(xj, gi, f, geom, local);
         if constexpr (K != Start) {

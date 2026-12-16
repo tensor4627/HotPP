@@ -24,7 +24,7 @@ __device__ __forceinline__ Edge read_edge(const Geometry& g, const Radial& r,
             if (unsigned(j)<unsigned(g.n) && v.w>=0.f && v.w<r.cutoff) {
                 const float d=v.w*r.scale;
                 const int left=min(int(d),r.origin-1);
-                a={v.x,v.y,v.z,d-left,g.points[e].value,j,left*(3*C)};
+                a={v.x,v.y,v.z,d-left-r.center,g.points[e].value,j,knot(g,e,left,r.origin)*(3*C)};
             }
         }
     }
@@ -49,9 +49,9 @@ struct Values {
 template<bool Sym=false>
 __device__ __forceinline__ Values read_values(Input x, const Radial& r, int c, Edge m) {
     Values a;
-    const float4 *p=reinterpret_cast<const float4*>(r.table)+m.offset+c;
+    const auto v=read_coefficients<C>(r,m.offset,c);
     #pragma unroll
-    for(int k=0;k<3;k++) a.poly[k]=__ldg(p+k*C);
+    for(int k=0;k<3;k++)a.poly[k]=v.data[k];
     a.h=read_x<Body,C,Sym>(x,m.source,c);
     return a;
 }

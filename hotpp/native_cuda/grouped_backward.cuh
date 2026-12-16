@@ -62,7 +62,9 @@ union alignas(16) SharedRow {
 static_assert(sizeof(SharedRow<32>)==sizeof(SharedRow<64>));
 static_assert(sizeof(SharedRow<64>)==46*32*sizeof(float) && sizeof(SharedRow<64>)*8<=48*1024);
 
-template<int Width,int G,bool Sym>
+#include "adjoint64.cuh"
+
+template<int Width,int G,bool Sym,bool TC>
 __device__ __forceinline__ void accumulate_groups(Geometry g,Radial r,LayerData p,SharedRow<Width>* row,int from,int to,int first,int last,int warp,int lane,int c) {
     // build_columns places edges with the same source next to each other
     // inside each hash segment. Split the flat member list evenly between
@@ -71,7 +73,7 @@ __device__ __forceinline__ void accumulate_groups(Geometry g,Radial r,LayerData 
     using Tile=ColumnTile<G>;
     const int stride=(to-from+G-1)/G;
     const int stop=min(to,from+(warp+1)*stride);
-    const auto* table=reinterpret_cast<const float4*>(r.table);
+
     for(int base=from+warp*stride;base<stop;base+=32) {
         const int live=min(stop-base,32);
         int source=-1;
@@ -108,13 +110,15 @@ __device__ __forceinline__ void accumulate_groups(Geometry g,Radial r,LayerData 
                     const int idx=min(int(scaled),r.origin-1);
                     const unsigned item=__shfl_sync(full,member,k);
                     const int owner=item>>Tile::edge_bits;
-                    const auto cf=read_coefficients<Width>(table+size_t(idx)*3*Width,c);
-                    const auto a=row[owner].projection.get(lane);
+                    const int id=item&(Tile::edge_limit-1);
+                    const int offset=knot(g,id,idx,r.origin);
+                    const auto cf=read_coefficients<Width>(r,offset*3*Width,c);
+                    const auto a=TC ? adjoint64::unpack(row[owner].projection,lane) :
+                                      row[owner].projection.get(lane);
                     const float4 dir=make_float4(__shfl_sync(full,u.x,k),__shfl_sync(full,u.y,k),
                                                  __shfl_sync(full,u.z,k),scaled-idx);
                     const RadialPoint gate{__shfl_sync(full,point.value,k),__shfl_sync(full,point.slope,k)};
                     const auto f=evaluate_cubic<true>(r,cf,dir.w,gate);
-                    const int id=item&(Tile::edge_limit-1);
                     const float sum=edge<true,Sym>(x,p.dx,j,c,dir,a,f,&dx);
                     if(lane<4)atomicAdd(reinterpret_cast<float*>(g.grad+id)+lane,sum);
                 }
@@ -148,7 +152,33 @@ __global__ void __launch_bounds__(32*G,16/G) grouped_vjp(Geometry g,Radial r,Dat
         }
         return;
     }
-    if(i<last) {
+    if constexpr(Width==64 && Packed) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__>=800
+        auto* t=reinterpret_cast<adjoint64::Stage*>(storage);
+        adjoint64::activate(p,min(i,last-1),lane,t[warp]);
+        adjoint64::activate(p,min(i,last-1),lane+32,t[warp]);
+        __syncthreads();
+        adjoint64::Fragment sum[12]={};
+        const int half=(warp&1)+2*(blockIdx.x%2);
+        auto* inputs=t+8*(warp/8);
+        auto* outputs=row+8*(warp/8);
+        switch((warp/2)%4) {
+        case 0:adjoint64::calc<0>(p,inputs,lane,half,sum);break;
+        case 1:adjoint64::calc<1>(p,inputs,lane,half,sum);break;
+        case 2:adjoint64::calc<2>(p,inputs,lane,half,sum);break;
+        default:adjoint64::calc<3>(p,inputs,lane,half,sum);break;
+        }
+        __syncthreads();
+        switch((warp/2)%4) {
+        case 0:adjoint64::scatter<0,Sym>(outputs,lane,warp&1,sum);break;
+        case 1:adjoint64::scatter<1,Sym>(outputs,lane,warp&1,sum);break;
+        case 2:adjoint64::scatter<2,Sym>(outputs,lane,warp&1,sum);break;
+        default:adjoint64::scatter<3,Sym>(outputs,lane,warp&1,sum);break;
+        }
+#elif defined(__CUDA_ARCH__)
+        asm volatile("trap;");
+#endif
+    } else if(i<last) {
         activation_grad(p,i,lane,row[warp].dz);
         if constexpr(Width==64) activation_grad(p,i,lane+32,row[warp].dz);
         __syncwarp(full);
@@ -162,7 +192,7 @@ __global__ void __launch_bounds__(32*G,16/G) grouped_vjp(Geometry g,Radial r,Dat
         row[warp].projection.put(lane,a);
     }
     __syncthreads();
-    accumulate_groups<Width,G,Sym>(g,r,p,row,from,to,first,last,warp,lane,c);
+    accumulate_groups<Width,G,Sym,(Width==64 && Packed)>(g,r,p,row,from,to,first,last,warp,lane,c);
 }
 
 template<int Width, int G, bool Packed=false,bool Sym=false>

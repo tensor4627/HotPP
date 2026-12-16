@@ -1,10 +1,10 @@
 # HotPP Native CUDA 快速上手
 
-**在 `PreparedInference` 中设置 `backend="native_cuda"`，HotPP 会在首次创建实例时自动编译。** 适用于普通短程 MiaoNet，支持 16、32、64、128 通道的兼容模型。无需重训，也无需手动构建共享库。
+**在 `PreparedInference` 中设置 `backend="native_cuda"`，HotPP 会在首次创建实例时自动编译。** 短程 MiaoNet 支持 16、32、64、128 通道。标准七阶 PME 和按中心元素选择参数的模型支持 32、64 通道。已有兼容模型无需重训。
 
 ## 1. 准备环境
 
-使用本仓库的 `native_cuda` 分支。已验证环境为 Linux 或 WSL2、NVIDIA GPU、支持 CUDA 12.8 的驱动、Python 3.12 和 PyTorch 2.11.0+cu128。自动编译还需要 **CUDA Toolkit 12.8**（含 `nvcc`、头文件和 cuBLAS）、兼容的 C++17 编译器及可写的缓存目录。PyTorch 的 CUDA 运行库不包含这套编译工具。
+使用本仓库的 `native_cuda` 分支。已验证环境为 Linux 或 WSL2、NVIDIA GPU、支持 CUDA 12.8 的驱动、Python 3.12 和 PyTorch 2.11.0+cu128。自动编译还需要 **CUDA Toolkit 12.8**（含 `nvcc`、头文件和 cuBLAS）、兼容的 C++17 编译器及可写的缓存目录。PyTorch 的 CUDA 运行库不包含这套编译工具。 PME 或按元素读出还需同一 Toolkit 中的 cuFFT。
 
 在源码根目录使用 [uv 安装说明](CLUSTER_INSTALL_UV_CN.md) 中的环境。已有可用环境可跳过安装。
 
@@ -64,11 +64,15 @@ assert engine.native.raw_cuda_graph_exec()
 
 ## 3. 选择计算精度
 
-示例显式指定 `backend="native_cuda", radial_table="inline", compensated=True`。这三个选项一起使用，允许兼容的 32、64 通道模型在 SM80 及以上 GPU 上使用补偿 Tensor Core 投影。用 `auto` 请求补偿时，HotPP 会选择 Flash。模型仍以 FP32 加载，不用转换检查点或重新训练。
+示例中的三个选项同时适用于短程和兼容的 PME 模型。已有电荷、偶极、四极读出的模型会按自身参数计算长程项。要使用 PME，请显式指定 `native_cuda`。按中心元素选择参数的模型还需要 `radial_table="inline"`。
 
-- **严格 FP32 对照**  将 `compensated` 改成默认值 `False`，重新创建实例。矩阵乘法不使用低精度补偿，能量和位力仍可用 FP64 归约。两种设置共用内联径向插值。若还要核对插值误差，可另用 `radial_table=False, compensated=False`。
-- **可选的 Tensor Core 路径**  在支持跨层融合的中间层，32 通道以 TF32 计算三项乘积，64 通道仅在向量和二阶张量上用 BF16 计算三项乘积，标量保留 FP32。两种补偿乘积都用 FP32 累加。实际选择取决于 GPU、编译目标、模型布局和可用显存。两层模型没有中间层。更换势函数后，先对同一批结构比较精度和预热后的整步耗时。
+- **严格 FP32 对照**  将 `compensated` 改成默认值 `False`，重新创建实例。矩阵乘法不使用低精度补偿，能量和位力仍可用 FP64 归约。两种设置共用内联径向插值。对于元素无关的径向网络，若还要核对插值误差，可另用 `radial_table=False, compensated=False`。
+- **补偿加速**  SM80 及以上 GPU 可对 32、64 通道的合适矩阵启用三项补偿投影。64 通道的分组反向也可使用 Tensor Core。内联径向表另做逐段 FP64 校验，通过才使用占用少 25% 的紧凑表。可检查 `engine.native.centered_tables`。换势后请用多帧核验完整能量、力和位力。
 
-仅计算能量和力时，用 `properties=("energy", "forces")` 并去掉打印位力的代码。支持的多层模型在显存紧张时会自动重算当前帧的部分中间结果。也可在构造时用 `workspace_limit_bytes` 限制引擎工作区。首次推理后，`engine.native.workspace_bytes` 给出实际字节数，`engine.native.retained_layers` 为 0 表示保留完整中间结果。64 通道的补偿融合每个中间层额外使用 160 KiB，5 层共 480 KiB。预算不足以容纳这部分权重时，保留原有层数，使用 FP32 融合。模型、输入输出和外部邻居表另占显存。
+只需要能量和力时，用 `properties=("energy", "forces")` 并去掉打印位力的代码。GPU 批数据的 PME 推理需要 `cell`，请求应力时还需当前 `volume`。变胞时逐步提供新的晶胞、周期偏移和邻居，保留动态输入的默认设置。首次推理后可查看 `engine.native.pme_info`，其中 `shape` 是当前网格，`sparse_columns` 为正表示正在使用稀疏列变换。
+
+PME 自动沿用模型的网格和多极矩参数。开启内联表和补偿计算后，引擎还可按高斯包络筛除很小的高频项。需要核对这项近似时，将 `compensated` 设为 `False`，并用代表性变胞轨迹对照原模型。详见 [PME 推理](NATIVE_CUDA_CN.md#pme-推理)。
+
+显存紧张时，引擎优先从本步保存的激活前张量恢复部分输入，空间仍不足时才重算消息。可选的 `workspace_limit_bytes` 限制原生工作区，包括 PME 网格和 cuFFT 工作区。首次调用后查看 `engine.native.workspace_bytes` 和 `engine.native.recomputed_inputs`。模型、输入输出和外部邻居表另计。
 
 已有 GPU 邻居表可直接调用 `engine(batch)`。详见 [原生引擎的模型限制、显存预算和输入说明](NATIVE_CUDA_CN.md)。

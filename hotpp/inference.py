@@ -561,6 +561,8 @@ class PreparedInference:
                 reference, properties=self.properties, compensated=compensated, radial_table=radial_table,
                 capacity_multiple=self.capacity_multiple, capacity_factor=self.capacity_factor,
                 workspace_limit_bytes=workspace_limit_bytes,
+                static_cell="cell" in static_input_keys and (
+                    "scaling" in static_input_keys or not {"virial", "stress"}.intersection(self.properties)),
             )
             self.model = self.native._weights
             self.model_device, self.model_dtype = self.native.device, torch.float32
@@ -634,12 +636,15 @@ class PreparedInference:
         frame = AtomsDataset.atoms_to_data(atoms, self.cutoff, properties=(),
                                           geometry_dtype=geometry_dtype)
         batch = atoms_collate_fn([frame])
+        if self.backend == "native_cuda" and self.native._weights.pme:
+            # Match the precision of the Cartesian coordinates and offsets.
+            batch["cell"] = torch.as_tensor(atoms.cell.array, dtype=geometry_dtype)[None]
         batch["scaling"] = torch.eye(3, dtype=self.model_dtype).unsqueeze(0)
         if "stress" in self.properties:
             batch["volume"] = torch.tensor([atoms.get_volume()], dtype=self.model_dtype)
         inputs = {
             key: value.to(device=self.model_device,
-                          dtype=geometry_dtype if geometry_dtype and key in ("coordinate", "offset")
+                          dtype=geometry_dtype if geometry_dtype and key in ("coordinate", "offset", "cell")
                           else self.model_dtype if value.is_floating_point() else value.dtype)
             for key, value in batch.items()
         }
